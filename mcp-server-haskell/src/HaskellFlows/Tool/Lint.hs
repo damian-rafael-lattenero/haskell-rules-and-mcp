@@ -1,11 +1,11 @@
 -- | @ghc_lint@ — HLint wrapper that matches CI semantics by default.
 --
--- Diseñado con la lección de `docs/ts-mcp-retrospective.md` § B3
--- internalizada: el TS original sólo acepta un archivo individual,
--- entonces es natural lintear src/ y olvidar test/. CI corre
--- hlint sobre todo el directorio y atrapa el gap — autor-time ↔ CI
--- drift. Este tool acepta un directorio por default y recursa igual
--- que CI, eliminando la clase de fallos de raíz.
+-- Designed with the lesson of `docs/ts-mcp-retrospective.md` § B3
+-- internalized: the original TS only accepts a single file, so it is
+-- natural to lint src/ and forget test/. CI runs hlint over the whole
+-- directory and catches the gap — author-time ↔ CI drift. This tool
+-- takes a directory by default and recurses exactly like CI, removing
+-- the whole class of failures.
 --
 -- Accepts either @path=\"mcp-server-haskell/\"@ (recursive) or
 -- @module_path=\"src/Foo.hs\"@ (single file). Both forms route through

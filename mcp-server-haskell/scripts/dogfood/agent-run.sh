@@ -57,13 +57,13 @@ cat > "$FIXTURE/opencode.json" <<EOF
 EOF
 : > "$LOG"
 
-TASK='Trabajá ÚNICAMENTE con las tools MCP del servidor "haskell-flows" (no escribas código Haskell con bash ni con edición directa de archivos; todo el código Haskell va por sus tools). Objetivo, en este orden:
-1. Creá un proyecto Haskell de nombre agenthm en el directorio exacto '"$FIXTURE"' (ghc_project action=create, con write=true y path explícito).
-2. Registrá y escribí el módulo Agenthm.Math con la función triple :: Int -> Int que devuelve n * 3 (usá las actions de ghc_module para registrar y para escribir el módulo completo).
-3. Verificá el proyecto completo en verde (ghc_check action=project).
-4. Persistí una propiedad QuickCheck que afirme que triple n == n * 3 (ghc_property action=check).
-5. Listá las propiedades persistidas (ghc_property action=list).
-Si una tool responde con error, leé su mensaje: suele decir exactamente el paso que falta. No inventes tools ni actions.'
+TASK='Work ONLY with the MCP tools of the "haskell-flows" server (do not write Haskell code with bash or by editing files directly; all Haskell code goes through its tools). Goal, in this order:
+1. Create a Haskell project named agenthm in the exact directory '"$FIXTURE"' (ghc_project action=create, with write=true and an explicit path).
+2. Register and write the module Agenthm.Math with the function triple :: Int -> Int that returns n * 3 (use the ghc_module actions to register and to write the whole module).
+3. Verify the whole project green (ghc_check action=project).
+4. Persist a QuickCheck property asserting that triple n == n * 3 (ghc_property action=check).
+5. List the persisted properties (ghc_property action=list).
+If a tool answers with an error, read its message: it usually says exactly the step that is missing. Do not invent tools or actions.'
 
 echo "══ 3/4 · opencode session under hangwatch ══"
 # the user's opencode default model id no longer exists on the provider

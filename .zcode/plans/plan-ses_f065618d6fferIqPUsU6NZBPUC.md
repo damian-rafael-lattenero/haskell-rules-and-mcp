@@ -1,91 +1,91 @@
-# Plan: Cierre oficial haskell-flows MCP — v1.0.0
+# Plan: official close-out of haskell-flows MCP — v1.0.0
 
-**Objetivo terminal:** declarar la versión oficial 1.0.0 y publicarla. Concretamente: (1) fixes de los 5 hallazgos de dogfood con tests de regresión pineados, (2) nueva verb `ghc_module(action=write_module)` (cierra el gap E4 de autoría), (3) **triple dogfood verificable** (driver crudo HM + segundo dogfood chico + sesión con agente real opencode) con métrica E4 verde documentada, (4) bootstrap del usuario (`--doctor`, `docs/requirements.md`, scaffold con QuickCheck, quickstart en README), (5) README/docs minimalistas y sobrios + limpieza liviana de la raíz, (6) GitHub Actions sobrio (1 job por push, deep-checks semanales, release por tag), (7) tag `v1.0.0` + GitHub Release con binarios verificados (darwin-arm64, linux-x64, sdist, sha256). Encuadre: **cierre estable sin roadmap** — "v1.0.0 — stable, maintenance only". Windows: declarado no-soportado, honestamente.
+**Terminal goal:** declare the official 1.0.0 version and publish it. Concretely: (1) fixes for the 5 dogfood findings with pinned regression tests, (2) the new `ghc_module(action=write_module)` verb (closes the E4 authorship gap), (3) a **verifiable triple dogfood** (raw HM driver + second small dogfood + session with a real opencode agent) with the E4 metric green and documented, (4) user bootstrap (`--doctor`, `docs/requirements.md`, scaffold with QuickCheck, quickstart in the README), (5) minimalist, sober README/docs + light root cleanup, (6) sober GitHub Actions (1 job per push, weekly deep checks, release by tag), (7) `v1.0.0` tag + GitHub Release with verified binaries (darwin-arm64, linux-x64, sdist, sha256). Framing: **stable close without a roadmap** — "v1.0.0 — stable, maintenance only". Windows: declared unsupported, honestly.
 
-**Respuesta a la pregunta de Maven:** Haskell tiene Hackage (equivalente a Maven Central, publica *sdists* fuente con `cabal upload`). Para un binario el estándar es tag + GitHub Release; la versión canónica vive en el `.cabal` (`version: 1.0.0.0`). Hackage queda como opción futura, fuera del cierre.
+**Answer to the Maven question:** Haskell has Hackage (the Maven Central equivalent, publishing source *sdists* with `cabal upload`). For a binary the standard is tag + GitHub Release; the canonical version lives in the `.cabal` (`version: 1.0.0.0`). Hackage stays as a future option, outside this close.
 
-**Requisitos runtime (verificados en código, base del bootstrap):** duros = `ghc` + `cabal` (ghcide embebido resuelve el proyecto vía hie-bios→cabal; sin cabal las tools IDE fallan con cradle error). Por feature con degradación honesta = `hlint` (lint), `fourmolu`/`ormolu` (format), `hoogle` (import resolution). QuickCheck es per-project vía cabal — el scaffold de create hoy NO lo incluye (gap que corrige 1.5). El server ya auto-augmenta PATH (`~/.ghcup/bin`, `~/.cabal/bin`, `~/.local/bin`, homebrew) en `Mcp/PathBootstrap.hs`.
+**Runtime requirements (verified in code, the basis of the bootstrap):** hard = `ghc` + `cabal` (the embedded ghcide resolves the project via hie-bios→cabal; without cabal the IDE tools fail with a cradle error). Per feature with honest degradation = `hlint` (lint), `fourmolu`/`ormolu` (format), `hoogle` (import resolution). QuickCheck is per-project via cabal — today's create scaffold does NOT include it (a gap that 1.5 fixes). The server already auto-augments PATH (`~/.ghcup/bin`, `~/.cabal/bin`, `~/.local/bin`, homebrew) in `Mcp/PathBootstrap.hs`.
 
-**Disciplina transversal (ya vigente):** ningún commit sin `mcp-server-haskell/scripts/gate.sh t1` verde; T2 antes de pushear; toda corrida e2e/probe bajo `hangwatch` (veredicto DONE/HANG, nunca bare); commits chicos por ítem; hipótesis de causa raíz apoyadas en fuente oficial (ej.: ghcide adjunta los diagnósticos del parser a la regla `GetParsedModule` — base del fix 1.2).
+**Cross-cutting discipline (already in force):** no commit without `mcp-server-haskell/scripts/gate.sh t1` green; T2 before pushing; every e2e/probe run under `hangwatch` (verdict DONE/HANG, never bare); small commits per item; root-cause hypotheses backed by official source (e.g. ghcide attaches the parser's diagnostics to the `GetParsedModule` rule — the basis of fix 1.2).
 
 ---
 
-## Wave 1 — Aterrizar lo pendiente + fixes de honestidad (server)
+## Wave 1 — Land what is pending + honesty fixes (server)
 
-**1.0 — Commit del trabajo in-flight.** Limpiar la instrumentación DEBUG de `handleEval` (`src/HaskellFlows/Tool/IdeBacked.hs:800-845`: restaurar `firstRight evalRetry`, sacar logging EVAL-DEBUG — la versión limpia llega en 1.4). Commitear: FlowNestedModuleEval.hs + registro en Main.hs + entrada cabal + `scripts/dogfood/mcpd.py` (repo-portable: spool como argumento). T1 → commit.
+**1.0 — Commit the in-flight work.** Clean the DEBUG instrumentation out of `handleEval` (`src/HaskellFlows/Tool/IdeBacked.hs:800-845`: restore `firstRight evalRetry`, remove the EVAL-DEBUG logging — the clean version arrives in 1.4). Commit: FlowNestedModuleEval.hs + the registration in Main.hs + the cabal entry + `scripts/dogfood/mcpd.py` (repo-portable: spool as an argument). T1 → commit.
 
-**1.1 — ghc_check sin `action` → project.** `routeIde` (`IdeBacked.hs:188-193`): hoy sin action cae al backstop. Cambiar `otherwise` → `handleCheckProject` (las instructions prometen `ghc_check((no args))`). Schema/descripción en `Tool/Check.hs` + golden `test/golden/tools-list.json` + check e2e `ghc_check {}`. T1 → commit.
+**1.1 — ghc_check without `action` → project.** `routeIde` (`IdeBacked.hs:188-193`): today, without an action it falls to the backstop. Change `otherwise` → `handleCheckProject` (the instructions promise `ghc_check((no args))`). Schema/description in `Tool/Check.hs` + golden `test/golden/tools-list.json` + e2e check `ghc_check {}`. T1 → commit.
 
-**1.2 — Ceguera a errores de parseo.** `ideDiagnosticsFor'` (`src/HaskellFlows/Ghc/IdeSession.hs:332-366`) lee solo rule-diags de `TypeCheck` y `GetModSummary`; el parser publica los suyos bajo `GetParsedModule` (no importado). Fix: importarlo, forzar con `use` explícito, concatenar (`tc <> ms <> parsed`). Regresión e2e FlowParseHonesty: módulo parse-broken → `check(action=module)` Y `check(action=project)` fallan (`overall=false`); promote con verify sobre parse-broken hace rollback. T1 → commit.
+**1.2 — Blindness to parse errors.** `ideDiagnosticsFor'` (`src/HaskellFlows/Ghc/IdeSession.hs:332-366`) reads only rule-diags from `TypeCheck` and `GetModSummary`; the parser publishes its own under `GetParsedModule` (not imported). Fix: import it, force it with an explicit `use`, concatenate (`tc <> ms <> parsed`). e2e regression FlowParseHonesty: parse-broken module → `check(action=module)` AND `check(action=project)` both fail (`overall=false`); promote with verify over parse-broken rolls back. T1 → commit.
 
-**1.3 — Sweep de guías/hints con tools retiradas.** Referencias **prescriptivas** → vocabulario de las 12 tools; se conservan las menciones históricas "Wave 2b successor to …". Archivos: `Mcp/Guidance.hs:173-205` + `:238-315` (handshake ghc_workflow/ghc_toolchain → `ghc_session(action=status/help)`; ghc_refactor → ghc_edit; liveness ghc_quickcheck/ghc_property_store → ghc_property); `Tool/Suggest.hs:226-248` (hint "via ghc_load"); `Tool/Goto.hs:229-237`; `Tool/Info.hs:366-374`; `Tool/Workflow.hs` (claves `ghciAlive`→`sessionAlive` :541,624; scratchpad hints :574-584; loadStep/steps :637-667); `Mcp/WorkflowState.hs:238-364`; `Mcp/NextStep.hs:601-721`; `Tool/Deps.hs:148-151,540-552`; `Tool/CreateProject.hs:401-412` (hint que enseñe `path=` + auto-switch #256); `Tool/RemoveModules.hs`; `Tool/AddImport.hs`; `Tool/FixWarning.hs`; `Tool/Project.hs:164-167`; `Tool/Batch.hs:73`. Tests pineados a actualizar EN EL MISMO commit: `test/Spec/SuggestLaws.hs:128`, `WorkflowState.hs:209,313`, `WorkflowTool.hs:66`, `Progress.hs:106,116`, anclajes de Spec.hs. Golden en lockstep. `scripts/check-rules-freshness.sh:70-84`: extender `RETIRED_NAMES` con wave-2b (ghc_workflow, ghc_toolchain, ghc_load, ghc_refactor, ghc_scratch, ghc_quickcheck, ghc_property_store, ghc_check_module, ghc_check_project, ghc_add_import, ghc_modules, ghc_imports, ghc_hole, ghc_type, ghc_info, hoogle_search, ghc_fix_warning…). Cosmético: títulos e2e `Main.hs:179,269`. T1 → commit(s).
+**1.3 — Sweep of guides/hints mentioning retired tools.** **Prescriptive** references → the 12-tool vocabulary; the historical mentions "Wave 2b successor to …" are kept. Files: `Mcp/Guidance.hs:173-205` + `:238-315` (handshake ghc_workflow/ghc_toolchain → `ghc_session(action=status/help)`; ghc_refactor → ghc_edit; liveness ghc_quickcheck/ghc_property_store → ghc_property); `Tool/Suggest.hs:226-248` (hint "via ghc_load"); `Tool/Goto.hs:229-237`; `Tool/Info.hs:366-374`; `Tool/Workflow.hs` (keys `ghciAlive`→`sessionAlive` :541,624; scratchpad hints :574-584; loadStep/steps :637-667); `Mcp/WorkflowState.hs:238-364`; `Mcp/NextStep.hs:601-721`; `Tool/Deps.hs:148-151,540-552`; `Tool/CreateProject.hs:401-412` (hint teaching `path=` + auto-switch #256); `Tool/RemoveModules.hs`; `Tool/AddImport.hs`; `Tool/FixWarning.hs`; `Tool/Project.hs:164-167`; `Tool/Batch.hs:73`. Pinned tests to update IN THE SAME commit: `test/Spec/SuggestLaws.hs:128`, `WorkflowState.hs:209,313`, `WorkflowTool.hs:66`, `Progress.hs:106,116`, Spec.hs anchors. Golden in lockstep. `scripts/check-rules-freshness.sh:70-84`: extend `RETIRED_NAMES` with wave-2b (ghc_workflow, ghc_toolchain, ghc_load, ghc_refactor, ghc_scratch, ghc_quickcheck, ghc_property_store, ghc_check_module, ghc_check_project, ghc_add_import, ghc_modules, ghc_imports, ghc_hole, ghc_type, ghc_info, hoogle_search, ghc_fix_warning…). Cosmetic: e2e titles `Main.hs:179,269`. T1 → commit(s).
 
-**1.4 — eval/suggest: surfacear causa real del ancla.** Reemplazo limpio del DEBUG: fold que recolecta `(anchor, error)` de la cadena; si ninguna ancla tipa, elegir el primer error no-de-scope (p.ej. BadDependency) y adjuntarlo al mensaje agregado. Helper puro unit-testeado. `IdeBacked.hs:800-845` (handleEval) y `:1089-1115` (handleSuggest). T1 → commit.
+**1.4 — eval/suggest: surface the real cause of the anchor.** A clean replacement for the DEBUG: a fold that collects `(anchor, error)` from the chain; if no anchor typechecks, pick the first non-scope error (e.g. BadDependency) and attach it to the aggregated message. A pure, unit-tested helper. `IdeBacked.hs:800-845` (handleEval) and `:1089-1115` (handleSuggest). T1 → commit.
 
-**1.5 — Scaffold con QuickCheck (bootstrap del property-loop).** `Tool/CreateProject.hs` `cabalFile` ~:355-365: agregar `QuickCheck >= 2.14` al build-depends del test-suite scaffold. Actualizar unit tests que asertan contenido del cabal (`test/Spec/CreateProject.hs`). T1 → commit.
+**1.5 — Scaffold with QuickCheck (bootstrap of the property loop).** `Tool/CreateProject.hs` `cabalFile` ~:355-365: add `QuickCheck >= 2.14` to the test-suite scaffold's build-depends. Update the unit tests asserting the cabal content (`test/Spec/CreateProject.hs`). T1 → commit.
 
-## Wave 2 — `ghc_module(action=write_module)` (la única feature nueva de superficie)
+## Wave 2 — `ghc_module(action=write_module)` (the only new surface feature)
 
-Escribir un módulo completo del proyecto (nuevo o sobrescribir) con la disciplina de promote: snapshot + write + compile-verify + rollback.
-- `Mcp/Action.hs:248-257`: verb `write_module` en el enum (`asExtraVerbs`), schema en `Tool/ModuleMgmt.hs` (campos `module`, `code`).
-- Handler siguiendo el patrón promote: intercept en `routeIde` (`IdeBacked.hs:205-210`) → escritura con verify vía sesión (misma disciplina de sesión que promote/add).
-- Tests: unit (snapshot/rollback puro) + e2e FlowWriteModule: módulo nuevo compila y aparece en check(project); sobrescribir existente; código roto → rollback + failed honesto.
-- Golden `tools-list.json` + `docs/TOOL_TAXONOMY.md` (12 tools se mantienen, verb documentado) — ambos CI-enforced. T1 → commit.
+Write a complete project module (new or overwrite) with the promote discipline: snapshot + write + compile-verify + rollback.
+- `Mcp/Action.hs:248-257`: the `write_module` verb in the enum (`asExtraVerbs`), schema in `Tool/ModuleMgmt.hs` (fields `module`, `code`).
+- Handler following the promote pattern: intercept in `routeIde` (`IdeBacked.hs:205-210`) → write with verify through the session (same session discipline as promote/add).
+- Tests: unit (pure snapshot/rollback) + e2e FlowWriteModule: a new module compiles and shows up in check(project); overwriting an existing one; broken code → rollback + honest failed.
+- Golden `tools-list.json` + `docs/TOOL_TAXONOMY.md` (the 12 tools are kept, the verb documented) — both CI-enforced. T1 → commit.
 
-## Wave 3 — Triple dogfood (evidencia comprobable, requisito para taggear)
+## Wave 3 — Triple dogfood (provable evidence, a requirement to tag)
 
-**3.1 Driver HM (el principal).** Fix del driver: `body_of()` en `mcpd.py` strippea el header de módulo completo (export lists multi-línea) — split tras la línea `) where`. Reset `playground/hm-dogfood-2/` + spool; loop completo HM **solo vía MCP**: `--doctor` smoke → create(path=) → add modules → write_module/promote (Syntax/Lexer/Parser/Pretty/Typecheck/Eval) → eval (flat y anidado) → ≥3 propiedades persistidas vía `ghc_property` (verifica el fix 1.5: properties sin paso extra) → `ghc_check(action=project)` verde. Métrica E4 desde metrics.log: **≤25 calls, 0 breaks de protocolo, 0 zombies, ≥3 props persistidas, cold-start ≤60s** (línea base previa ~50/5/2/0/592s).
+**3.1 HM driver (the main one).** Driver fix: `body_of()` in `mcpd.py` strips the whole module header (multi-line export lists) — split after the `) where` line. Reset `playground/hm-dogfood-2/` + spool; the full HM loop **only via MCP**: `--doctor` smoke → create(path=) → add modules → write_module/promote (Syntax/Lexer/Parser/Pretty/Typecheck/Eval) → eval (flat and nested) → ≥3 properties persisted via `ghc_property` (verifies fix 1.5: properties with no extra step) → `ghc_check(action=project)` green. E4 metric from metrics.log: **≤25 calls, 0 protocol breaks, 0 zombies, ≥3 persisted props, cold-start ≤60s** (previous baseline ~50/5/2/0/592s).
 
-**3.2 Segundo dogfood chico (arithmetic-expr).** Proyecto pequeño (~10-15 calls): parser de expresiones aritméticas con 1-2 propiedades (round-trip pretty/parse), mismo protocolo solo-MCP. Valida que el loop no es específico del caso HM.
+**3.2 Second small dogfood (arithmetic-expr).** A small project (~10-15 calls): arithmetic expression parser with 1-2 properties (pretty/parse round-trip), same MCP-only protocol. Validates that the loop is not specific to the HM case.
 
-**3.3 Sesión con agente real (opencode).** Configurar el MCP en scope del proyecto dogfood (opencode ya existe en el repo — `opencode.json`), correr una sesión scripted (opencode run) con la tarea HM-lite, capturar el transcript. Scorificar E4 desde el transcript: ¿el agente siguió el handshake de las instructions? ¿llamó solo tools vigentes? ¿persistió properties? Este es el test de verdad de las instructions/hints que arreglamos en 1.3.
+**3.3 Session with a real agent (opencode).** Configure the MCP in the dogfood project's scope (opencode already exists in the repo — `opencode.json`), run a scripted session (opencode run) with the HM-lite task, capture the transcript. Score E4 from the transcript: did the agent follow the instructions' handshake? did it call only live tools? did it persist properties? This is the real test of the instructions/hints we fixed in 1.3.
 
-**3.4 Documento.** `docs/dogfood-2026-10-<fecha>.md`: tabla de métricas E4 de los tres runs + hallazgos→fixes. T2 → commit + push.
+**3.4 Document.** `docs/dogfood-2026-10-<date>.md`: E4 metrics table for the three runs + findings→fixes. T2 → commit + push.
 
 ## Wave 4 — Release engineering 1.0.0
 
-1. **Versión**: `haskell-flows-mcp.cabal` → `version: 1.0.0.0` + description honesta (12 tools, motor ghcide, stdio). `app/Main.hs:37-38`: `--version` hoy hardcodea "0.1.0.0" → alinear a 1.0.0.0 (single-source: constante de versión en un módulo). `cabal check` verde.
-2. **CHANGELOG.md**: entrada `## [1.0.0]` con el arco real (36→12 condensación E4, ghcide único backend, ApiSession borrado, fixes de dogfood, write_module, --doctor, scaffold QuickCheck, breaking: superficie reducida con mapeo sucesores→TOOL_TAXONOMY). Limpiar `[Unreleased]`.
-3. **Un solo flujo de release**: borrar `haskell-ci.yml` (incluye su job release embebido duplicado); `release.yml` queda como único (matrix darwin-arm64/linux-x64 + tar.gz + sha256 + sdist + publish). Naming unificado `haskell-flows-mcp-{darwin-arm64,linux-x64}.tar.gz`; `docs/install.md` y README deben coincidir.
-4. **CI sobrio**: `ci.yml` — push/PR a master (path-filter): 1 job ubuntu con el contenedor GHCR existente, GHC más nuevo, sin shards: build + unit + e2e + hlint + `cabal check`, `timeout-minutes: 45`. `weekly.yml` — domingo: matrix 2 GHC + coverage (ratchet) + bench gate + flakiness + package-quality; reemplaza y borra `bench-nightly.yml` + `flakiness-nightly.yml`. Se mantienen `release.yml`, `build-ci-image.yml`, `nix-flake.yml`. Actualizar required checks de branch protection (gh api).
-5. Verificar el CI nuevo verde en master antes de seguir.
+1. **Version**: `haskell-flows-mcp.cabal` → `version: 1.0.0.0` + an honest description (12 tools, ghcide engine, stdio). `app/Main.hs:37-38`: `--version` today hardcodes "0.1.0.0" → align it to 1.0.0.0 (single-source: a version constant in one module). `cabal check` green.
+2. **CHANGELOG.md**: a `## [1.0.0]` entry with the real arc (36→12 E4 condensation, ghcide as the single backend, ApiSession deleted, dogfood fixes, write_module, --doctor, QuickCheck scaffold, breaking: reduced surface with successor mapping→TOOL_TAXONOMY). Clean `[Unreleased]`.
+3. **A single release flow**: delete `haskell-ci.yml` (it includes its duplicated embedded release job); `release.yml` becomes the only one (matrix darwin-arm64/linux-x64 + tar.gz + sha256 + sdist + publish). Unified naming `haskell-flows-mcp-{darwin-arm64,linux-x64}.tar.gz`; `docs/install.md` and the README must match.
+4. **Sober CI**: `ci.yml` — push/PR to master (path-filter): 1 ubuntu job with the existing GHCR container, newest GHC, no shards: build + unit + e2e + hlint + `cabal check`, `timeout-minutes: 45`. `weekly.yml` — Sunday: 2-GHC matrix + coverage (ratchet) + bench gate + flakiness + package-quality; it replaces and deletes `bench-nightly.yml` + `flakiness-nightly.yml`. `release.yml`, `build-ci-image.yml`, `nix-flake.yml` are kept. Update branch protection's required checks (gh api).
+5. Verify the new CI green on master before continuing.
 
-## Wave 5 — Bootstrap del usuario (primera corrida verificable)
+## Wave 5 — User bootstrap (a verifiable first run)
 
-1. **`--doctor` flag** (`app/Main.hs`): reutiliza las probes de `Tool/ToolchainStatus.hs` (gates: cabal/ghc/hlint; opcionales: fourmolu/ormolu/hoogle) e imprime tabla sobria ✓/✗ + remediation de una línea (ghcup/cabal install), exit 0/1. Es la respuesta al "archivo de inicialización": vive dentro del binario, no puede desincronizarse. Unit tests del render.
-2. **`docs/requirements.md`** (nuevo, sobrio): tabla de requisitos duros (GHC 9.10–9.12 + cabal vía ghcup, una línea de curl) vs opcionales por feature (hlint→lint, fourmolu→format, hoogle→import resolution), nota QuickCheck per-project (incluido en scaffolds desde 1.5; `ghc_deps add QuickCheck` para proyectos existentes), PATH auto-bootstrap, tabla de env vars (`HASKELL_PROJECT_DIR` + knobs de timeouts), verificación en 2 pasos (`--doctor` → `ghc_session(action="toolchain")`).
+1. **`--doctor` flag** (`app/Main.hs`): reuses the probes from `Tool/ToolchainStatus.hs` (gates: cabal/ghc/hlint; optional: fourmolu/ormolu/hoogle) and prints a sober ✓/✗ table + one-line remediation (ghcup/cabal install), exit 0/1. It is the answer to the "init file": it lives inside the binary, so it cannot go out of sync. Unit tests of the render.
+2. **`docs/requirements.md`** (new, sober): a table of hard requirements (GHC 9.10–9.12 + cabal via ghcup, one curl line) vs per-feature optional ones (hlint→lint, fourmolu→format, hoogle→import resolution), a note on QuickCheck being per-project (included in scaffolds since 1.5; `ghc_deps add QuickCheck` for existing projects), PATH auto-bootstrap, env var table (`HASKELL_PROJECT_DIR` + timeout knobs), 2-step verification (`--doctor` → `ghc_session(action="toolchain")`).
 3. T1 → commit.
 
-## Wave 6 — README/docs sobrios + limpieza de raíz
+## Wave 6 — Sober README/docs + root cleanup
 
-1. **README raíz reescrito** (~90 líneas, sin emojis ni marketing): qué es en un párrafo (MCP server for property-first Haskell development, 12 tools sobre ghcide), badges sobrios (CI, release, license), **Status: "v1.0.0 — stable. Maintenance only: bugfixes y compatibilidad de GHC; no feature roadmap"**, tabla de las 12 tools, quickstart de 4 pasos (prereqs ghcup → descargar binario o `cabal install` → `--doctor` → config MCP JSON), loop property-first en 4 pasos, verificación (tiers t0/t1/t2 + conteo e2e), arquitectura en ~6 líneas, plataformas soportadas con "Windows: not supported" explícito, links a docs/ (incluido requirements.md), licencia BSD-3.
-2. **`mcp-server-haskell/README.md` reescrito**: espejo operativo (install, wiring, referencia corta de las 12 tools con actions, dev loop con gate.sh, layout sin ApiSession ni cifras stale).
-3. **docs/**: crear `docs/history/` y mover lo histórico (GHC-API-rewrite-plan, ghcide-spike-F0, ghcide-backend-F1, bench-cold-start, dogfood-2026-04-19×2, dogfood-2026-05-01, dogfood-2026-05-25, haskell-flows-mcp.pdf). Corregir cifras en `install.md` (12 tools + naming de assets + link a requirements.md), `flows.md` (12), `PERFORMANCE.md` (12), `.claude/rules/haskell-flows-mcp.md` (12). `TOOL_TAXONOMY.md` ya correcto. Actualizar links.
-4. **Limpieza liviana de la raíz** (antes de mover/ignorar: grep en CI/tests/scripts para confirmar que nada los referencie): `.gitignore` del scratch de playground (hm-dogfood-2 y derivados regenerables), `spike-ghcide/` → `docs/history/spike-ghcide/`. Quedan en la raíz: mcp-server-haskell/, docs/, scripts/, bench/, playground/ (solo fixtures si algo los usa), archivos de gobernanza, flake.nix (se mantiene).
-5. Commits por grupo (READMEs / docs history / cifras / limpieza). T1 → commit.
+1. **Root README rewritten** (~90 lines, no emojis, no marketing): what it is in one paragraph (MCP server for property-first Haskell development, 12 tools over ghcide), sober badges (CI, release, license), **Status: "v1.0.0 — stable. Maintenance only: bugfixes and GHC compatibility; no feature roadmap"**, table of the 12 tools, 4-step quickstart (prereqs ghcup → download the binary or `cabal install` → `--doctor` → MCP JSON config), the property-first loop in 4 steps, verification (tiers t0/t1/t2 + e2e count), architecture in ~6 lines, supported platforms with an explicit "Windows: not supported", links to docs/ (including requirements.md), BSD-3 license.
+2. **`mcp-server-haskell/README.md` rewritten**: the operational mirror (install, wiring, short reference of the 12 tools with actions, dev loop with gate.sh, layout without ApiSession or stale figures).
+3. **docs/**: create `docs/history/` and move the historical material (GHC-API-rewrite-plan, ghcide-spike-F0, ghcide-backend-F1, bench-cold-start, dogfood-2026-04-19×2, dogfood-2026-05-01, dogfood-2026-05-25, haskell-flows-mcp.pdf). Fix the figures in `install.md` (12 tools + asset naming + link to requirements.md), `flows.md` (12), `PERFORMANCE.md` (12), `.claude/rules/haskell-flows-mcp.md` (12). `TOOL_TAXONOMY.md` is already correct. Update the links.
+4. **Light root cleanup** (before moving/ignoring: grep in CI/tests/scripts to confirm nothing references them): `.gitignore` for the playground scratch (hm-dogfood-2 and derivatives, regenerable), `spike-ghcide/` → `docs/history/spike-ghcide/`. Staying at the root: mcp-server-haskell/, docs/, scripts/, bench/, playground/ (fixtures only if something uses them), governance files, flake.nix (kept).
+5. Commits per group (READMEs / docs history / figures / cleanup). T1 → commit.
 
-## Wave 7 — Freeze y publicación
+## Wave 7 — Freeze and publication
 
-1. `gate.sh t1` + `t2` completo verde bajo hangwatch (100% con los checks nuevos).
-2. Push a master; CI sobrio verde.
-3. CHANGELOG con fecha final → commit → **tag anotado `v1.0.0`** → push del tag → `release.yml` corre.
-4. Verificación de release (comprobable): `gh release view v1.0.0` con assets (2 binarios + sdist + checksums); `curl` + `shasum -a 256 -c` desde /tmp; `./haskell-flows-mcp --version` = 1.0.0.0; `--doctor` del binario descargado; smoke stdio (initialize + tools/list).
-5. Reporte final: tabla E4 (3 runs), conteo de tests, links de la release.
+1. `gate.sh t1` + `t2` fully green under hangwatch (100% with the new checks).
+2. Push to master; sober CI green.
+3. CHANGELOG with the final date → commit → **annotated tag `v1.0.0`** → push the tag → `release.yml` runs.
+4. Release verification (provable): `gh release view v1.0.0` with assets (2 binaries + sdist + checksums); `curl` + `shasum -a 256 -c` from /tmp; `./haskell-flows-mcp --version` = 1.0.0.0; `--doctor` from the downloaded binary; stdio smoke (initialize + tools/list).
+5. Final report: E4 table (3 runs), test count, release links.
 
-## Criterios de éxito (verificables)
+## Success criteria (verifiable)
 
-- T2 100% verde con nuevos checks de regresión (parse-honesty, default-action, write_module, hints, doctor, scaffold QuickCheck).
-- Triple dogfood E4 verde: ≤25 calls / 0 breaks / 0 zombies / ≥3 props persistidas / cold-start ≤60s (driver HM); dogfood chico ídem proporcional; sesión opencode sigue el handshake sin llamar tools retiradas.
-- `cabal check` limpio, golden tools-list consistente, `--version` y `--doctor` funcionan en el binario release.
-- CI: 1 job por push (~15-20 min), deep semanal, un solo flujo de release.
-- Release v1.0.0 con assets descargables y verificables por checksum (repara el antecedente de v0.1.0 con cero assets).
-- README/docs sobrios sin nombres retirados en texto prescriptivo ni cifras contradictorias; bootstrap documentado end-to-end (prereqs → doctor → MCP config); raíz del repo limpia.
+- T2 100% green with the new regression checks (parse-honesty, default-action, write_module, hints, doctor, QuickCheck scaffold).
+- Triple dogfood E4 green: ≤25 calls / 0 breaks / 0 zombies / ≥3 persisted props / cold-start ≤60s (HM driver); the small dogfood the same, proportionally; the opencode session follows the handshake without calling retired tools.
+- `cabal check` clean, the tools-list golden consistent, `--version` and `--doctor` working in the release binary.
+- CI: 1 job per push (~15-20 min), weekly deep, a single release flow.
+- Release v1.0.0 with downloadable assets verifiable by checksum (repairs the precedent of v0.1.0 with zero assets).
+- Sober README/docs without retired names in prescriptive text or contradictory figures; bootstrap documented end-to-end (prereqs → doctor → MCP config); clean repo root.
 
-## Riesgos conocidos
+## Known risks
 
-- El fix de parse-errors puede descubrir diagnósticos en escenarios hoy verdes → T2 y reconciliar.
-- Golden `tools-list.json` toca cualquier cambio de schema/descripción → lockstep (tests CI-enforced lo exigen).
-- Branch protection: required checks cambian con el CI nuevo → actualizar con `gh api` sin dejar el repo bloqueado.
-- `ghc_edit(action=import)` depende de hoogle opcional: si un dogfood lo ejercita sin hoogle local, esperar `unavailable` y documentarlo (no instalar hoogle global para no ensuciar).
-- La sesión opencode depende del modelo/agente disponible ese día: si no se puede correr, degradar a driver crudo documentando el intento — no bloquea el tag, pero se reporta honestamente.
-- Mover archivos trackeados (spike-ghcide, docs históricos) con `git mv` para conservar historia.
+- The parse-errors fix may uncover diagnostics in today-green scenarios → T2 and reconcile.
+- The `tools-list.json` golden touches any schema/description change → lockstep (CI-enforced tests demand it).
+- Branch protection: required checks change with the new CI → update with `gh api` without leaving the repo locked.
+- `ghc_edit(action=import)` depends on an optional hoogle: if a dogfood exercises it without a local hoogle, expect `unavailable` and document it (do not install hoogle globally, to keep things clean).
+- The opencode session depends on the model/agent available that day: if it cannot be run, degrade to the raw driver documenting the attempt — it does not block the tag, but it is reported honestly.
+- Move tracked files (spike-ghcide, historical docs) with `git mv` to preserve history.

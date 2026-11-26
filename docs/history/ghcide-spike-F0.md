@@ -1,68 +1,69 @@
-# F0 — Spike ghcide-as-library: VEREDICTO PASS (2026-10-02)
+# F0 — ghcide-as-library spike: VERDICT PASS (2026-10-02)
 
-`mcp-server-haskell/spike-ghcide/` — reproducer ejecutable:
-`cabal run exe:spike-ghcide -- target` → imprime el gate A/B/C.
+`mcp-server-haskell/spike-ghcide/` — runnable reproducer:
+`cabal run exe:spike-ghcide -- target` → prints the A/B/C gate.
 
-## Resultado
+## Result
 
 ```
 == [A] embed + diagnostics      PASS   (2 typechecks: 0.91s; IdeCommand boot: ~10ms)
 == [B] per-component sessions   PASS   (QuickCheck: test=OK / lib=hidden-package)
-== [C] in-process execution     PASS   (pure 1+1→2 en lib; IO sample' QuickCheck en test)
+== [C] in-process execution     PASS   (pure 1+1→2 in lib; IO sample' QuickCheck in test)
 == total spike wall time: 2.2s
 ```
 
-**Qué prueba B (el corazón del gate):** la sesión del componente
-`test:spike-test` resuelve `Test.QuickCheck` y la del componente
-`lib:spike-target` NO ("member of the hidden package"). Esto es
-exactamente la "cabal-aware package resolution" que el plan de rewrite
-original documentó como blocker y que hoy rompe `ghc_quickcheck` en
-multi-módulo (F24 del dogfood). ghcide 2.15 + hie-bios 0.21 la entrega.
+**What B proves (the heart of the gate):** the `test:spike-test`
+component's session resolves `Test.QuickCheck` and the `lib:spike-target`
+component's does NOT ("member of the hidden package"). This is exactly
+the "cabal-aware package resolution" that the original rewrite plan
+documented as a blocker and that today breaks `ghc_quickcheck` in
+multi-module projects (F24 of the dogfood). ghcide 2.15 + hie-bios 0.21
+delivers it.
 
-## Recetas API verificadas (input directo de F1)
+## Verified API recipes (direct input for F1)
 
-1. **Embed sin LSP**: `Development.IDE.Main` con
-   `defaultArguments recorder root mempty` y
+1. **Embed without LSP**: `Development.IDE.Main` with
+   `defaultArguments recorder root mempty` and
    `argCommand = Custom (IdeCommand (ideState -> IO ()))`.
-   `defaultMain` bloquea; el IdeCommand recibe la IdeState viva.
+   `defaultMain` blocks; the IdeCommand receives the live IdeState.
 2. **Recorder**: `makeDefaultStderrRecorder Nothing` +
-   `cmapWithPrio (pretty :: Log -> Doc ())` para obtener
+   `cmapWithPrio (pretty :: Log -> Doc ())` to obtain
    `Recorder (WithPriority Log)`.
-3. **Cradle**: hie.yaml EXPLÍCITO (`cradle: cabal:` con path→component).
-   Sin hie.yaml el implicit-cradle degradó a direct/base-only con
-   diagnósticos de cradle-error vacíos. ⇒ **F1: el scaffold del MCP debe
-   generar hie.yaml siempre**.
-4. **Sesión para eval/typecheck interactivo**: regla `GhcSessionDeps`
-   (NO `GhcSession` — con GhcSession el setContext muere con
+3. **Cradle**: an EXPLICIT hie.yaml (`cradle: cabal:` with path→component).
+   Without hie.yaml the implicit-cradle degraded to direct/base-only with
+   empty cradle-error diagnostics. ⇒ **F1: the MCP's scaffold must always
+   generate hie.yaml**.
+4. **Session for interactive eval/typecheck**: the `GhcSessionDeps` rule
+   (NOT `GhcSession` — with GhcSession setContext dies with
    `lookupFinderCache: tried to lookup home module`).
 5. **Runner**: `Development.IDE.GHC.Util.evalGhcEnv :: HscEnv -> Ghc b -> IO b`
-   + `setContext [IIDecl <target>, IIDecl Prelude]` (Prelude NO está
-   implícito en ese contexto) + `compileExpr` + `unsafeCoerce`.
-6. **Diagnósticos**: `getDiagnostics :: IdeState -> STM [FileDiagnostic]`
-   (¡STM!), `FileDiagnostic` es record (`fdFilePath`, `fdLspDiagnostic`);
-   severidad via `_severity == Just DiagnosticSeverity_Error`.
-7. **Timeouts**: `System.Timeout` funciona sobre `evalGhcEnv`+compileExpr
-   (la ejecución QuickCheck IO corrió bajo el mismo budget de 30s).
+   + `setContext [IIDecl <target>, IIDecl Prelude]` (Prelude is NOT
+   implicit in that context) + `compileExpr` + `unsafeCoerce`.
+6. **Diagnostics**: `getDiagnostics :: IdeState -> STM [FileDiagnostic]`
+   (STM!), `FileDiagnostic` is a record (`fdFilePath`, `fdLspDiagnostic`);
+   severity via `_severity == Just DiagnosticSeverity_Error`.
+7. **Timeouts**: `System.Timeout` works over `evalGhcEnv`+compileExpr
+   (the IO QuickCheck run ran under the same 30s budget).
 
-## Métricas de arranque (M1, para comparar contra el MCP actual)
+## Startup metrics (M1, to compare against the current MCP)
 
-| Métrica | MCP actual (ApiSession) | Spike ghcide |
+| Metric | Current MCP (ApiSession) | ghcide spike |
 |---|---|---|
-| Boot hasta tool usable | 592s (cold, compila deps via subprocess) | ~1s (cradle cached) |
-| Typecheck módulo simple | ~300-3000ms | ~450ms c/u |
-| Diagnósticos | regex sobre stderr | estructurados (severity/range/código) |
-| Componentes | 1 solo (lib) — test imposible | N componentes via hie.yaml |
+| Boot until a usable tool | 592s (cold, compiles deps via subprocess) | ~1s (cradle cached) |
+| Typecheck a simple module | ~300-3000ms | ~450ms each |
+| Diagnostics | regex over stderr | structured (severity/range/code) |
+| Components | 1 only (lib) — test impossible | N components via hie.yaml |
 
-## Bugs propios atrapados durante el spike (mérito del gate)
+## Own bugs caught during the spike (credit to the gate)
 
-- `generate` es `IO`, no pura (B falló hasta notarlo).
-- `unGen`/`arbitrary` no re-exportados por `Test.QuickCheck`.
-- `setContext` sin Prelude → `Int` fuera de scope.
+- `generate` is `IO`, not pure (B failed until we noticed).
+- `unGen`/`arbitrary` not re-exported by `Test.QuickCheck`.
+- `setContext` without Prelude → `Int` out of scope.
 
-## Decisión de gate (según plan F0)
+## Gate decision (per the F0 plan)
 
-A+B+C verdes ⇒ **seguir con F1** (adaptador IdeSession + flag
-`HASKELL_FLOWS_BACKEND=ghcide`). El fallback HLS-subprocess NO se
-necesita. Nota de alcance: falta medir el cold-start CON compilación de
-deps del proyecto (acá el target ya estaba built — el warmup de F2
-debe cubrir ese caso con progreso observable).
+A+B+C green ⇒ **go ahead with F1** (IdeSession adapter + flag
+`HASKELL_FLOWS_BACKEND=ghcide`). The HLS-subprocess fallback is NOT
+needed. Scope note: the cold-start WITH project dependency compilation is
+still unmeasured (here the target was already built — F2's warmup must
+cover that case with observable progress).

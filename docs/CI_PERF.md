@@ -107,7 +107,9 @@ from CI builds.
 ## #5 — Self-hosted runner pool (not yet implemented)
 
 The user's vision: "40-50 instances Docker que ya están corriendo y
-cada test agarra una y se ejecuta ahí". Concretely, this is a
+cada test agarra una y se ejecuta ahí" [translated: "40-50 Docker
+instances already running, and each test grabs one and runs there"].
+Concretely, this is a
 **self-hosted runner pool** with persistent state.
 
 ### Requirements

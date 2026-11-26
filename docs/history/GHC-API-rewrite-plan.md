@@ -1,31 +1,31 @@
-# Plan: migrar el MCP de subprocess `ghci` a GHC API in-process
+# Plan: migrate the MCP from a `ghci` subprocess to the in-process GHC API
 
-> Documento self-contained. Leer de principio a fin antes de empezar.
-> No requiere memoria de sesiones anteriores.
+> Self-contained document. Read it from start to finish before beginning.
+> No memory of previous sessions required.
 
-## Contexto
+## Context
 
-**Qué es este repo**: [haskell-rules-and-mcp](https://github.com/damian-rafael-lattenero/haskell-rules-and-mcp) es un MCP server en Haskell para desarrollo Haskell con LLMs (Claude Code / Cursor / etc). Expone ~25 tools (ghc_load, ghc_eval, ghc_check_module, ghc_refactor, ghc_deps, ghc_quickcheck, etc.) que envuelven la toolchain Haskell (GHCi, cabal, hlint, hoogle).
+**What this repo is**: [haskell-rules-and-mcp](https://github.com/damian-rafael-lattenero/haskell-rules-and-mcp) is an MCP server in Haskell for Haskell development with LLMs (Claude Code / Cursor / etc). It exposes ~25 tools (ghc_load, ghc_eval, ghc_check_module, ghc_refactor, ghc_deps, ghc_quickcheck, etc.) that wrap the Haskell toolchain (GHCi, cabal, hlint, hoogle).
 
-**Estado actual (master @ 060caca+)**: 233 checks e2e verdes, 4 bugs reales cazados (A/D/G/H documentados en git log), 11 scenarios adversariales. Suite robusta. Dev loop: 127s con `HASKELL_FLOWS_E2E_SKIP_SLOW=1`; CI: ~200-220s. Intentamos paralelismo — fallido por limitaciones de cabal repl. Deuda documentada en `docs/TODO-parallel-e2e.md` (ese doc queda obsoleto cuando este plan se ejecute).
+**Current state (master @ 060caca+)**: 233 e2e checks green, 4 real bugs caught (A/D/G/H documented in the git log), 11 adversarial scenarios. Robust suite. Dev loop: 127s with `HASKELL_FLOWS_E2E_SKIP_SLOW=1`; CI: ~200-220s. We tried parallelism — failed because of cabal repl limitations. Debt documented in `docs/TODO-parallel-e2e.md` (that doc becomes obsolete when this plan is executed).
 
-**Qué vamos a hacer acá**: reemplazar el subprocess `cabal repl` / `ghci` por la **GHC API in-process** (mismo patrón que HLS y ghcid). Eso habilita 7 beneficios UX concretos para usuarios agentes LLM, no solo speed-up de tests.
+**What we are doing here**: replace the `cabal repl` / `ghci` subprocess with the **in-process GHC API** (the same pattern as HLS and ghcid). That unlocks 7 concrete UX benefits for LLM agent users, not just a test speed-up.
 
-## Beneficios target (los 7 que justifican el rewrite)
+## Target benefits (the 7 that justify the rewrite)
 
-| # | Beneficio | Cuantificación |
+| # | Benefit | Quantification |
 |---|---|---|
-| 1 | Cold-start de session: 5-8s → <1s | Cada primer call en session nueva |
-| 2 | Errores estructurados (SourceError tipado) vs regex-sobre-stdout | Mejor diagnóstico → mejores fixes del LLM |
-| 3 | Paralelismo real de tool calls del LLM | N HscEnv en paralelo, sin contención |
-| 4 | Reload incremental (solo módulos que cambiaron) | Proyectos medianos-grandes: iteración más rápida |
-| 5 | Multi-session support (N sesiones aisladas) | Features futuras: compare branches, etc. |
-| 6 | Introspección más precisa (lookupName vs parsear `:i`) | Menos ambigüedad en info tool |
-| 7 | Cross-GHC robustness (GHC API estable) | Menos casos especiales en parsers |
+| 1 | Session cold-start: 5-8s → <1s | Every first call in a new session |
+| 2 | Structured errors (typed SourceError) vs regex-over-stdout | Better diagnostics → better LLM fixes |
+| 3 | Real parallelism of the LLM's tool calls | N HscEnvs in parallel, no contention |
+| 4 | Incremental reload (only the modules that changed) | Medium-large projects: faster iteration |
+| 5 | Multi-session support (N isolated sessions) | Future features: compare branches, etc. |
+| 6 | More precise introspection (lookupName vs parsing `:i`) | Less ambiguity in the info tool |
+| 7 | Cross-GHC robustness (stable GHC API) | Fewer special cases in parsers |
 
-**Riesgos aceptados**: ~2000-3000 LOC de rewrite, dependencia directa del paquete `ghc` (ata a versiones específicas de GHC), riesgo de regresiones de comportamiento en 25 tools.
+**Accepted risks**: ~2000-3000 LOC of rewrite, a direct dependency on the `ghc` package (ties us to specific GHC versions), risk of behavior regressions across 25 tools.
 
-## La arquitectura actual (antes del rewrite)
+## The current architecture (before the rewrite)
 
 ```
 ┌─ MCP Server (Haskell proc) ──────────────────┐
@@ -52,23 +52,23 @@
        [cabal repl → ghci subprocess]
 ```
 
-**Archivos claves actuales**:
-- `mcp-server-haskell/src/HaskellFlows/Ghci/Session.hs` — Session type + startSession + executeNoLock + drainHandle. 480 LOC.
-- `mcp-server-haskell/src/HaskellFlows/Ghci/Sentinel.hs` — protocolo de framing (sentinel string).
-- `mcp-server-haskell/src/HaskellFlows/Mcp/Server.hs` — tiene `srvSession :: MVar (Maybe Session)` + getOrStartSession + evictSession.
-- `mcp-server-haskell/src/HaskellFlows/Tool/*.hs` — 25 tools, cada uno importa Session y llama `execute`, `loadModuleWith`, `typeOf`, `infoOf`, `evaluate`, `runProperty`.
-- `mcp-server-haskell/src/HaskellFlows/Parser/*.hs` — parsers de output de ghci (Error, Hole, Type, Coverage, QuickCheck, TypeSignature).
+**Current key files**:
+- `mcp-server-haskell/src/HaskellFlows/Ghci/Session.hs` — the Session type + startSession + executeNoLock + drainHandle. 480 LOC.
+- `mcp-server-haskell/src/HaskellFlows/Ghci/Sentinel.hs` — framing protocol (sentinel string).
+- `mcp-server-haskell/src/HaskellFlows/Mcp/Server.hs` — has `srvSession :: MVar (Maybe Session)` + getOrStartSession + evictSession.
+- `mcp-server-haskell/src/HaskellFlows/Tool/*.hs` — 25 tools, each importing Session and calling `execute`, `loadModuleWith`, `typeOf`, `infoOf`, `evaluate`, `runProperty`.
+- `mcp-server-haskell/src/HaskellFlows/Parser/*.hs` — ghci output parsers (Error, Hole, Type, Coverage, QuickCheck, TypeSignature).
 
-**Lo que vamos a preservar**:
-- El `Session` type (opaque) y sus invariants (Alive/Overflowed/Dead)
-- La API de tools (JSON schemas + tool names) — **cero breaking change** para el cliente LLM
-- El harness de tests e2e (216+ checks)
+**What we will preserve**:
+- The `Session` type (opaque) and its invariants (Alive/Overflowed/Dead)
+- The tools' API (JSON schemas + tool names) — **zero breaking change** for the LLM client
+- The e2e test harness (216+ checks)
 
-**Lo que vamos a reemplazar**:
-- El productor de Session: `startSession` pasa de "spawn cabal repl" a "boot HscEnv in-process"
-- Los parsers que regex-matchean stdout de ghci: pasan a construir JSON a partir de estructuras GHC API
+**What we will replace**:
+- The Session producer: `startSession` goes from "spawn cabal repl" to "boot an HscEnv in-process"
+- The parsers that regex-match ghci stdout: they move to building JSON from GHC API structures
 
-## Arquitectura target (post-rewrite)
+## Target architecture (post-rewrite)
 
 ```
 ┌─ MCP Server ─────────────────────────────────────────┐
@@ -92,25 +92,25 @@
 └──────────────────────────────────────────────────────┘
 ```
 
-**El dual-path para QuickCheck/Regression/Determinism** es la concesión arquitectónica: QuickCheck necesita runtime execution, randomización, shrinking — todo eso funciona mejor en un subprocess `ghci` que in-process GHC API. Los otros 22 tools migran a full in-process.
+**The dual path for QuickCheck/Regression/Determinism** is the architectural concession: QuickCheck needs runtime execution, randomization, shrinking — all of which work better in a `ghci` subprocess than through the in-process GHC API. The other 22 tools migrate to full in-process.
 
-## Fases — ejecución multi-sesión
+## Phases — multi-session execution
 
-Cada fase es **commiteable independiente** y deja master en estado verde. Las fases son aditivas: la nueva infra convive con la vieja hasta la Fase 7 (cleanup).
+Every phase is **independently committable** and leaves master green. The phases are additive: the new infra coexists with the old one until Phase 7 (cleanup).
 
-### Fase 0 — Spike GHC API (1 sesión, 1-2h)
+### Phase 0 — GHC API spike (1 session, 1-2h)
 
-**Goal**: probar que podemos bootear un `HscEnv` in-process, cargar un módulo, y ejecutar una query típica (`:t expr`).
+**Goal**: prove we can boot an `HscEnv` in-process, load a module, and run a typical query (`:t expr`).
 
-**Pasos**:
-1. Crear branch `claude/ghc-api-spike`.
-2. Agregar a `haskell-flows-mcp.cabal` (library stanza):
+**Steps**:
+1. Create the branch `claude/ghc-api-spike`.
+2. Add to `haskell-flows-mcp.cabal` (library stanza):
    ```
    , ghc               >= 9.10 && < 9.13
    , ghc-paths          >= 0.1 && < 0.2
    ```
-   `ghc-paths` da el libdir default sin hardcodearlo.
-3. Crear `mcp-server-haskell/spike/GhcApiSpike.hs`:
+   `ghc-paths` provides the default libdir without hardcoding it.
+3. Create `mcp-server-haskell/spike/GhcApiSpike.hs`:
    ```haskell
    module Main where
    import GHC
@@ -130,33 +130,33 @@ Cada fase es **commiteable independiente** y deja master en estado verde. Las fa
      ty <- exprType TM_Inst "map (+1)"
      liftIO $ putStrLn $ "exprType result: " ++ show ty
    ```
-4. Crear un target mínimo `spike-target/src/Demo.hs`:
+4. Create a minimal target `spike-target/src/Demo.hs`:
    ```haskell
    module Demo (greet) where
    greet :: String -> String
    greet x = "Hello, " ++ x
    ```
-5. Compilar + ejecutar. Verificar que `exprType` devuelve algo razonable.
+5. Compile + run. Verify that `exprType` returns something reasonable.
 
-**Criterio de éxito**: el spike imprime el tipo de `map (+1)` sin crash. Confirma que:
-- El paquete `ghc` compila con nuestra toolchain (GHC 9.12.2 + cabal 3.12.1.0)
-- `runGhc Nothing libdir` arranca un HscEnv
-- `load LoadAllTargets` funciona sobre un módulo simple
-- `exprType` devuelve una estructura tipada
+**Success criterion**: the spike prints the type of `map (+1)` without crashing. It confirms that:
+- The `ghc` package compiles with our toolchain (GHC 9.12.2 + cabal 3.12.1.0)
+- `runGhc Nothing libdir` starts an HscEnv
+- `load LoadAllTargets` works over a simple module
+- `exprType` returns a typed structure
 
-**Si falla**:
-- Si `ghc` no resuelve: probar pin explícito a la versión del GHC instalado (`ghc == 9.12.2`).
-- Si `libdir` no encontrado: `GHC.Paths.libdir` debería dar el path; alternativa es env var `NIX_GHC_LIBDIR` o detectarlo via `ghc --print-libdir`.
-- Si `load` falla con "cannot find Demo": `targetContents` argument es `Nothing`, puede requerir pasar el source explícitamente.
+**If it fails**:
+- If `ghc` does not resolve: try an explicit pin to the installed GHC version (`ghc == 9.12.2`).
+- If `libdir` is not found: `GHC.Paths.libdir` should give the path; the alternative is the env var `NIX_GHC_LIBDIR` or detecting it via `ghc --print-libdir`.
+- If `load` fails with "cannot find Demo": the `targetContents` argument is `Nothing`, so it may need the source passed explicitly.
 
-**Deliverable**: branch con spike funcionando, screenshot/log del output. No merge.
+**Deliverable**: a branch with the working spike, a screenshot/log of the output. No merge.
 
-### Fase 1 — Infraestructura `GhcSession` paralela (1 sesión, 3-4h)
+### Phase 1 — Parallel `GhcSession` infrastructure (1 session, 3-4h)
 
-**Goal**: crear el nuevo `GhcSession` type + `startGhcSession` / `killGhcSession` **junto al** `Session` existente. Server sostiene ambos. Ninguna tool migra todavía.
+**Goal**: create the new `GhcSession` type + `startGhcSession` / `killGhcSession` **next to** the existing `Session`. The server holds both. No tool migrates yet.
 
-**Archivos a crear**:
-- `mcp-server-haskell/src/HaskellFlows/Ghc/ApiSession.hs` — módulo nuevo con:
+**Files to create**:
+- `mcp-server-haskell/src/HaskellFlows/Ghc/ApiSession.hs` — new module with:
   ```haskell
   data GhcSession = GhcSession
     { gsEnvRef   :: !(IORef HscEnv)    -- mutable GHC API state
@@ -168,11 +168,11 @@ Cada fase es **commiteable independiente** y deja master en estado verde. Las fa
   startGhcSession :: ProjectDir -> IO GhcSession
   killGhcSession  :: GhcSession -> IO ()
   withGhcSession  :: GhcSession -> Ghc a -> IO a
-  -- withGhcSession corre un Ghc action bajo el lock, lee el HscEnv,
-  -- ejecuta, graba el nuevo HscEnv en el IORef
+  -- withGhcSession runs a Ghc action under the lock, reads the HscEnv,
+  -- executes, and writes the new HscEnv into the IORef
   ```
 
-**Archivos a modificar**:
+**Files to modify**:
 - `mcp-server-haskell/src/HaskellFlows/Mcp/Server.hs`:
   ```haskell
   data Server = Server
@@ -182,92 +182,92 @@ Cada fase es **commiteable independiente** y deja master en estado verde. Las fa
     , ...
     }
   ```
-  + `getOrStartGhcSession` / `evictGhcSession` análogos a los de Session.
-- `mcp-server-haskell/haskell-flows-mcp.cabal`: agregar el módulo nuevo a `exposed-modules`.
+  + `getOrStartGhcSession` / `evictGhcSession` analogous to the Session ones.
+- `mcp-server-haskell/haskell-flows-mcp.cabal`: add the new module to `exposed-modules`.
 
-**Criterio de éxito**:
-- El build es verde
-- Los 233 tests e2e siguen pasando (nadie usa `GhcSession` todavía)
-- Un unit test nuevo en `test/Spec.hs` demuestra que se puede hacer startGhcSession → exprType → killGhcSession
+**Success criteria**:
+- The build is green
+- The 233 e2e tests keep passing (nobody uses `GhcSession` yet)
+- A new unit test in `test/Spec.hs` shows that startGhcSession → exprType → killGhcSession works
 
-**Estimación**: 3-4h. El 80% es wiring de boilerplate; la miga real es entender los DynFlags correctos para nuestro target.
+**Estimate**: 3-4h. 80% is boilerplate wiring; the real meat is understanding the right DynFlags for our target.
 
-### Fase 2 — Migrar tools simples read-only (1 sesión, 4-5h)
+### Phase 2 — Migrate the simple read-only tools (1 session, 4-5h)
 
-> **Finding (post-Fase-1 derisk, master @ e56bb58)**: portar un tool
-> "read-only" aislado rompe los scenarios e2e que encadenan
-> `ghc_load` → `ghc_type(localBinding)`. `ghc_load` sigue escribiendo
-> al `Session` legacy mientras que el tool migrado leería de
-> `GhcSession` — dos universos paralelos. **Opciones para resolver**:
+> **Finding (post-Phase-1 derisk, master @ e56bb58)**: porting an
+> isolated "read-only" tool breaks the e2e scenarios that chain
+> `ghc_load` → `ghc_type(localBinding)`. `ghc_load` still writes to the
+> legacy `Session` while the migrated tool would read from `GhcSession`
+> — two parallel universes. **Options to resolve**:
 >
-> 1. **Fusionar Fase 2 + Fase 3** en una sola sesión (~9-11h): migrar
->    `load` + los 6 read-only juntos. Garantiza state compartido en
->    el mismo session.
-> 2. **Auto-load on boot** en `startGhcSession`: parsear `.cabal`,
->    extraer `exposed-modules`, correr `setTargets + load` al primer
->    `withGhcSession`. Equivale al init script de `cabal repl`. Suma
->    ~1-2h a Fase 2 y la desacopla de Fase 3.
-> 3. **Dual-write de load**: `ghc_load` invoca los dos sessions hasta
->    que Fase 3 migra. Simple pero añade coupling que hay que limpiar.
+> 1. **Merge Phase 2 + Phase 3** into one session (~9-11h): migrate
+>    `load` + the 6 read-only ones together. Guarantees shared state in
+>    the same session.
+> 2. **Auto-load on boot** in `startGhcSession`: parse `.cabal`, extract
+>    `exposed-modules`, run `setTargets + load` on the first
+>    `withGhcSession`. Equivalent to `cabal repl`'s init script. Adds
+>    ~1-2h to Phase 2 and decouples it from Phase 3.
+> 3. **Dual-write of load**: `ghc_load` invokes both sessions until
+>    Phase 3 migrates. Simple but adds coupling that must be cleaned up.
 >
-> El test unitario `ghc-api: HscEnv persists across withGhcSession calls`
-> (test/Spec.hs) prueba la invariante load-once-query-many, así que
-> cualquiera de las 3 opciones es técnicamente factible.
+> The unit test `ghc-api: HscEnv persists across withGhcSession calls`
+> (test/Spec.hs) proves the load-once-query-many invariant, so any of
+> the 3 options is technically feasible.
 
-**Goal**: portar los 6 tools más simples (sólo lectura, sin state change) al `GhcSession`. El `Session` legacy sigue existiendo para las otras tools.
+**Goal**: port the 6 simplest tools (read-only, no state change) to `GhcSession`. The legacy `Session` keeps existing for the other tools.
 
-**Tools a migrar** (en orden creciente de complejidad):
-1. `ghc_type` — `Tool.Type` — hoy parsea output de `:t`. Post: `GHC.exprType` + pretty-print.
-2. `ghc_info` — `Tool.Info` — hoy parsea output de `:i`. Post: `GHC.lookupName` + `tyThingToHsDecl` o similar para el decl, `GHC.lookupInstances` para las instancias.
-3. `ghc_complete` — `Tool.Complete` — hoy llama `:complete`. Post: `GHC.getNamesInScope` + filtro por prefijo.
-4. `ghc_doc` — `Tool.Doc` — hoy parsea `:doc`. Post: `GHC.getDocs` (API disponible desde GHC 8.6+).
-5. `ghc_browse` — `Tool.Browse` — hoy llama `:browse`. Post: `GHC.getModuleInfo` + `modInfoExports` + map a HsDecl.
-6. `ghc_goto` — `Tool.Goto` — hoy parsea "Defined at" marker. Post: `GHC.lookupName` + `nameSrcSpan` estructurado.
+**Tools to migrate** (in increasing order of complexity):
+1. `ghc_type` — `Tool.Type` — today it parses `:t` output. Post: `GHC.exprType` + pretty-print.
+2. `ghc_info` — `Tool.Info` — today it parses `:i` output. Post: `GHC.lookupName` + `tyThingToHsDecl` or similar for the decl, `GHC.lookupInstances` for the instances.
+3. `ghc_complete` — `Tool.Complete` — today it calls `:complete`. Post: `GHC.getNamesInScope` + prefix filter.
+4. `ghc_doc` — `Tool.Doc` — today it parses `:doc`. Post: `GHC.getDocs` (API available since GHC 8.6+).
+5. `ghc_browse` — `Tool.Browse` — today it calls `:browse`. Post: `GHC.getModuleInfo` + `modInfoExports` + map to HsDecl.
+6. `ghc_goto` — `Tool.Goto` — today it parses the "Defined at" marker. Post: `GHC.lookupName` + structured `nameSrcSpan`.
 
-**Patrón de migration por tool**:
-1. Mantener el schema JSON del tool (zero breaking change)
-2. En el handler, reemplazar la llamada a Session por una a GhcSession
-3. Llamar la función de GHC API correspondiente
-4. Construir el JSON response desde la estructura GHC
-5. Los scenarios existentes deben seguir verdes (nuestros oracles validan el response shape + contenido, no CÓMO se produjo)
+**Migration pattern per tool**:
+1. Keep the tool's JSON schema (zero breaking change)
+2. In the handler, replace the Session call with a GhcSession one
+3. Call the corresponding GHC API function
+4. Build the JSON response from the GHC structure
+5. The existing scenarios must stay green (our oracles validate the response shape + content, not HOW it was produced)
 
-**API cheatsheet por tool**:
-- `exprType :: TcRnExprMode -> String -> Ghc Type` (usar `TM_Inst` para mostrar como lo haría `:t`)
+**API cheatsheet per tool**:
+- `exprType :: TcRnExprMode -> String -> Ghc Type` (use `TM_Inst` to show it the way `:t` would)
 - `lookupName :: Name -> Ghc (Maybe TyThing)` + `nameSrcSpan :: Name -> SrcSpan`
 - `getNamesInScope :: Ghc [Name]`
 - `getDocs :: Name -> Ghc (Either GetDocsFailure (Maybe HsDocString, Map Int HsDocString))`
 - `getModuleInfo :: Module -> Ghc (Maybe ModuleInfo)` + `modInfoExports :: ModuleInfo -> [Name]`
 
-**Criterio de éxito**:
-- Los 6 tools migrados pasan sus scenarios e2e existentes
-- Los scenarios `FlowExploratory` (cubre 5/6 de estos) sigue 100% verde
-- Benchmark: cold start de uno de estos tools pasa de ~5-8s (cabal repl boot) a ~1s
+**Success criteria**:
+- The 6 migrated tools pass their existing e2e scenarios
+- The `FlowExploratory` scenarios (covering 5/6 of these) stay 100% green
+- Benchmark: the cold start of one of these tools goes from ~5-8s (cabal repl boot) to ~1s
 
-**Estimación**: 4-5h. La primera tool (type) tarda más porque estás aprendiendo; las otras siguen el mismo patrón.
+**Estimate**: 4-5h. The first tool (type) takes longer because you are learning; the others follow the same pattern.
 
-### Fase 3 — Migrar `load` + `check_module` + `check_project` + `hole` (1 sesión, 5-6h)
+### Phase 3 — Migrate `load` + `check_module` + `check_project` + `hole` (1 session, 5-6h)
 
-**Goal**: portar los 4 tools que escriben al HscEnv (cargan módulos).
+**Goal**: port the 4 tools that write to the HscEnv (they load modules).
 
-**Tools a migrar**:
-1. `ghc_load` — `Tool.Load` — hoy llama `:l`. Post: `GHC.setTargets` + `GHC.load`. El output estructurado viene de `GHC.guessTarget` + errores capturados via `logAction` en DynFlags.
-2. `ghc_check_module` — `Tool.CheckModule` — hoy hace doble `:l` (strict + deferred). Post: `load` con distintos DynFlags.
-3. `ghc_check_project` — `Tool.CheckProject` — hoy itera sobre exposed-modules. Post: un solo `load LoadAllTargets` que compila todo.
-4. `ghc_hole` — `Tool.Hole` — hoy usa `-fdefer-typed-holes` + parsea warnings. Post: flag + recolectar diagnostics tipados.
+**Tools to migrate**:
+1. `ghc_load` — `Tool.Load` — today it calls `:l`. Post: `GHC.setTargets` + `GHC.load`. The structured output comes from `GHC.guessTarget` + errors captured via `logAction` in the DynFlags.
+2. `ghc_check_module` — `Tool.CheckModule` — today it does a double `:l` (strict + deferred). Post: `load` with different DynFlags.
+3. `ghc_check_project` — `Tool.CheckProject` — today it iterates over exposed-modules. Post: a single `load LoadAllTargets` that compiles everything.
+4. `ghc_hole` — `Tool.Hole` — today it uses `-fdefer-typed-holes` + parses warnings. Post: the flag + collecting typed diagnostics.
 
-**Clave técnica**: setear un `LogAction` custom en los DynFlags para **capturar los diagnósticos** en una lista en lugar de que vayan a stderr:
+**Technical key**: set a custom `LogAction` in the DynFlags to **capture the diagnostics** in a list instead of letting them go to stderr:
 ```haskell
 collectDiagnostics :: IORef [Diagnostic] -> LogAction
 collectDiagnostics ref dflags _ sev srcSpan msg =
   modifyIORef' ref (Diagnostic { dSpan = srcSpan, dSeverity = sev, dMsg = msg } :)
 ```
 
-**Criterio de éxito**:
-- Scenarios `FlowTypeBreakage`, `FlowTypedHoles`, `FlowQualityGates` 100% verdes
-- Check project pasa de ~6-8s (iterando con ghci) a <1s (un solo load paralelo via `-j`)
+**Success criteria**:
+- The `FlowTypeBreakage`, `FlowTypedHoles`, `FlowQualityGates` scenarios 100% green
+- Check project goes from ~6-8s (iterating with ghci) to <1s (a single parallel load via `-j`)
 
-> **Status as of master @ a749f35**: Fases 0-3 cerradas + Fase 6
-> parcial. Scorecard:
+> **Status as of master @ a749f35**: Phases 0-3 closed + Phase 6
+> partial. Scorecard:
 >
 > | Tool                 | Phase | Backend                                   |
 > |----------------------|-------|-------------------------------------------|
@@ -293,7 +293,7 @@ collectDiagnostics ref dflags _ sev srcSpan msg =
 >
 > **Net**: 7 tools fully in-process, 12 hybrid (legacy authoritative +
 > GhcSession cache sync), 6 still pure-legacy. 233/233 e2e green. The
-> architecture is ready for true Fase 7 cleanup once Fase 4 (eval) and
+> architecture is ready for true Phase 7 cleanup once Phase 4 (eval) and
 > the Arbitrary/Suggest parser-migrations land.
 
 ## Status update post-Phase-4 + Phase-7-step-1 (master @ 05a69a0)
@@ -350,99 +350,99 @@ parallelism for concurrent tool calls from one agent. Both require
 breaking the last scenarios off `cabal repl`, which is gated on
 cabal-aware package resolution for test-suites.
 
-### Fase 4 — Migrar `eval` (1 sesión, 5-8h, el más complejo)
+### Phase 4 — Migrate `eval` (1 session, 5-8h, the most complex one)
 
-**Goal**: in-process evaluator para `ghc_eval`.
+**Goal**: an in-process evaluator for `ghc_eval`.
 
-**Complejidad**: evaluar una expresión requiere (a) type-checkearla, (b) compilarla a bytecode, (c) ejecutarla en el runtime linker. GHC API expone esto pero con ceremony:
+**Complexity**: evaluating an expression requires (a) type-checking it, (b) compiling it to bytecode, (c) running it in the runtime linker. The GHC API exposes this, but with ceremony:
 ```haskell
 -- Pseudo-code
 evalExpr :: GhcSession -> String -> IO (Either Error String)
 evalExpr sess expr = withGhcSession sess $ do
   hv <- compileExpr expr          -- HValue
-  -- Coerce y print
+  -- Coerce and print
   result <- liftIO (unsafeCoerce hv :: IO ())  -- or similar
   ...
 ```
 
-**Problemas conocidos** (mitigations):
-- **TH**: `compileExpr` con TH requiere `-fexternal-interpreter`. Agregar a DynFlags default.
-- **Print**: `compileExpr` devuelve el valor, pero nosotros queremos ver su `show`. Wrap la expression: `"show (" ++ userExpr ++ ")"`.
-- **IO actions**: si el user evaluá `print (1+1)`, la IO corre — pero el output va a `stdout` del MCP server, no vuelve. Solución: redirigir stdout a un `Handle` buffer temporal (`withRedirectedStdout`).
+**Known problems** (mitigations):
+- **TH**: `compileExpr` with TH requires `-fexternal-interpreter`. Add it to the default DynFlags.
+- **Print**: `compileExpr` returns the value, but we want to see its `show`. Wrap the expression: `"show (" ++ userExpr ++ ")"`.
+- **IO actions**: if the user evaluates `print (1+1)`, the IO runs — but the output goes to the MCP server's `stdout` and does not come back. Solution: redirect stdout to a temporary buffer `Handle` (`withRedirectedStdout`).
 
-**Criterio de éxito**:
-- `FlowSessionRobustness` 100% verde (undefined, div 0, head [], error, pattern match — todos deben atraparse in-process)
-- `FlowExprEvaluatorDogfood` 100% verde (exhaustive eval flow)
-- Scenario nuevo que verifica que el output de IO se captura correctamente
+**Success criteria**:
+- `FlowSessionRobustness` 100% green (undefined, div 0, head [], error, pattern match — all must be caught in-process)
+- `FlowExprEvaluatorDogfood` 100% green (exhaustive eval flow)
+- A new scenario verifying that IO output is captured correctly
 
-### Fase 5 — QuickCheck / Regression / Determinism: dual path (1 sesión, 4-5h)
+### Phase 5 — QuickCheck / Regression / Determinism: dual path (1 session, 4-5h)
 
-**Goal**: estos 3 tools se quedan usando subprocess `ghci` porque runtime execution + randomización es impráctico in-process. El Server sostiene **ambas** sessions: GhcSession para los 22 tools, Session (legacy) solo para estos 3.
+**Goal**: these 3 tools keep using the `ghci` subprocess because runtime execution + randomization is impractical in-process. The server holds **both** sessions: GhcSession for the 22 tools, Session (legacy) only for these 3.
 
-**Patrón**:
+**Pattern**:
 ```haskell
 handleQuickCheck :: Server -> ... -> IO ToolResult
 handleQuickCheck srv args = do
   sess <- getOrStartSession srv  -- legacy ghci subprocess
-  -- Usa el código actual de runProperty sin cambios
+  -- Uses the current runProperty code unchanged
   ...
 ```
 
-**Optimización**: lazily start el subprocess ghci. La mayoría de sessions del LLM agent **nunca** llaman quickcheck. Si no se llama, no se spawn. El cold-start de 5-8s solo lo paga quien use estos 3 tools.
+**Optimization**: start the ghci subprocess lazily. Most LLM agent sessions **never** call quickcheck. If it is not called, it is not spawned. The 5-8s cold-start is only paid by whoever uses these 3 tools.
 
-**Criterio de éxito**:
-- `FlowMutation`, `FlowPropertyLifecycle`, `FlowPropertyStoreRace` 100% verdes
-- Los 22 tools no-QC son independientes del subprocess ghci (lo pueden levantar o no)
+**Success criteria**:
+- `FlowMutation`, `FlowPropertyLifecycle`, `FlowPropertyStoreRace` 100% green
+- The 22 non-QC tools are independent of the ghci subprocess (they may or may not bring it up)
 
-### Fase 6 — Migrar tools restantes (1 sesión, 3-4h)
+### Phase 6 — Migrate the remaining tools (1 session, 3-4h)
 
-**Tools aún legacy** al llegar acá: `ghc_arbitrary`, `ghc_suggest`, `ghc_imports`, `ghc_apply_exports`, `ghc_add_import`, `ghc_refactor`, `ghc_fix_warning`, `ghc_add_modules`, `ghc_remove_modules`.
+**Tools still legacy** on arrival here: `ghc_arbitrary`, `ghc_suggest`, `ghc_imports`, `ghc_apply_exports`, `ghc_add_import`, `ghc_refactor`, `ghc_fix_warning`, `ghc_add_modules`, `ghc_remove_modules`.
 
-La mayoría son compile-verify (reuse el migrated `load`). Sólo `refactor` tiene complexity extra por el snapshot-restore, pero el "verify" step es compile-only → usa el nuevo load.
+Most are compile-verify (reuse the migrated `load`). Only `refactor` has extra complexity because of the snapshot-restore, but the "verify" step is compile-only → it uses the new load.
 
-**Criterio de éxito**:
-- Todos los scenarios verdes
-- `srvSession` legacy **solo se spawnea** cuando el LLM llama ghc_quickcheck/regression/determinism
+**Success criteria**:
+- All scenarios green
+- `srvSession` legacy is **only spawned** when the LLM calls ghc_quickcheck/regression/determinism
 
-### Fase 7 — Cleanup + paralelismo default (1 sesión, 3-4h)
+### Phase 7 — Cleanup + parallel default (1 session, 3-4h)
 
-**Goal**: remover código muerto + habilitar paralelismo verdadero.
+**Goal**: remove dead code + enable true parallelism.
 
-**Cambios**:
-1. `HaskellFlows.Ghci.Session` → renombrar a `HaskellFlows.Ghci.LegacySession`. Usado solo por 3 tools.
-2. Eliminar `sessionCabalArgs`, `withCabalSpawnLock`, `inProcessCabalLock`. No más contention.
-3. `Mcp.Server`: `srvSession` se llama `srvLegacySession`; `srvGhcSession` queda primario.
+**Changes**:
+1. `HaskellFlows.Ghci.Session` → rename to `HaskellFlows.Ghci.LegacySession`. Used only by 3 tools.
+2. Remove `sessionCabalArgs`, `withCabalSpawnLock`, `inProcessCabalLock`. No more contention.
+3. `Mcp.Server`: `srvSession` becomes `srvLegacySession`; `srvGhcSession` is the primary one.
 4. `test-e2e/Main.hs`: default `HASKELL_FLOWS_E2E_PARALLEL = min 4 getNumCapabilities`.
-5. Borrar `docs/TODO-parallel-e2e.md` (obsoleto — este plan lo reemplazó).
-6. Actualizar `docs/testing.md`: sección parallel no es "deferred" más.
+5. Delete `docs/TODO-parallel-e2e.md` (obsolete — this plan replaced it).
+6. Update `docs/testing.md`: the parallel section is no longer "deferred".
 
-**Criterio de éxito**:
-- `HASKELL_FLOWS_E2E_PARALLEL=4` corre 10× consecutivo sin flakes (10/10)
-- Wall time de CI: <80s
-- HLint limpio, CI limpio
+**Success criteria**:
+- `HASKELL_FLOWS_E2E_PARALLEL=4` runs 10× in a row without flakes (10/10)
+- CI wall time: <80s
+- HLint clean, CI clean
 
-### Fase 8 — Features habilitadas por el rewrite (múltiples sesiones, opcional)
+### Phase 8 — Features enabled by the rewrite (multiple sessions, optional)
 
-Una vez terminada la base, los 7 beneficios se vuelven realizables:
-- **Beneficio 2** (errores estructurados): exponer el `Diagnostic` tipado directo en el JSON response de los tools en vez de text parseado. Cambios en parsers internos.
-- **Beneficio 3** (tool calls paralelos): exponer en el protocol que N GhcSessions concurrentes son OK; el LLM agent puede paralelizar calls.
-- **Beneficio 4** (reload incremental): `GHC.load` ya hace incremental por defecto — solo documentar.
-- **Beneficio 5** (multi-session): nuevo tool `ghc_session new/switch/list` para manejar múltiples sessions. Feature UX.
-- **Beneficio 6** (introspección precisa): actualizar JSON schemas de `ghc_info`/`ghc_type` para exponer campos estructurados (packageName, moduleName, definedAt, etc.).
+Once the base is done, the 7 benefits become realizable:
+- **Benefit 2** (structured errors): expose the typed `Diagnostic` directly in the tools' JSON response instead of parsed text. Changes in the internal parsers.
+- **Benefit 3** (parallel tool calls): expose in the protocol that N concurrent GhcSessions are OK; the LLM agent can parallelize calls.
+- **Benefit 4** (incremental reload): `GHC.load` already does incremental by default — just document it.
+- **Benefit 5** (multi-session): a new `ghc_session new/switch/list` tool to manage multiple sessions. A UX feature.
+- **Benefit 6** (precise introspection): update the JSON schemas of `ghc_info`/`ghc_type` to expose structured fields (packageName, moduleName, definedAt, etc.).
 
-Estas fases son opcionales — el refactor base (Fases 0-7) ya da beneficios 1/3/4/7 sin más trabajo.
+These phases are optional — the base refactor (Phases 0-7) already gives benefits 1/3/4/7 with no further work.
 
-## Referencias de implementación
+## Implementation references
 
-- **haskell-language-server** — el modelo canónico:
-  - `Development.IDE.Core.Shake` — cómo mantienen un `ShakeSession` con HscEnv
-  - `Development.IDE.Core.Compile` — cómo llaman a `load` + capturan diagnostics
-  - `Development.IDE.Plugin.Completions.Logic` — ejemplo de usar `getNamesInScope`
-- **ghcid** — `Language.Haskell.Ghcid` (más simple; usa ghci subprocess pero con pattern de reuse).
-- **doctest** — `Test.DocTest.Internal.Interpreter` — muestra cómo spawn un ghci-in-a-loop.
-- **ghc-lib** — si eventualmente queremos desacoplar del GHC instalado del user.
+- **haskell-language-server** — the canonical model:
+  - `Development.IDE.Core.Shake` — how they keep a `ShakeSession` with an HscEnv
+  - `Development.IDE.Core.Compile` — how they call `load` + capture diagnostics
+  - `Development.IDE.Plugin.Completions.Logic` — an example of using `getNamesInScope`
+- **ghcid** — `Language.Haskell.Ghcid` (simpler; it uses a ghci subprocess but with a reuse pattern).
+- **doctest** — `Test.DocTest.Internal.Interpreter` — shows how to spawn a ghci-in-a-loop.
+- **ghc-lib** — if we eventually want to decouple from the user's installed GHC.
 
-## API cheatsheet esencial
+## Essential API cheatsheet
 
 ```haskell
 -- Boot
@@ -471,47 +471,47 @@ type LogAction = DynFlags -> WarnReason -> Severity -> SrcSpan -> SDoc -> IO ()
 -- Set log_action = collectDiagnostics ref dflags
 ```
 
-## Criterio de aceptación global (todo el plan)
+## Global acceptance criteria (the whole plan)
 
-Al finalizar Fase 7:
-- [ ] `cabal test haskell-flows-mcp-e2e` verde (≥233 checks)
-- [ ] `HASKELL_FLOWS_E2E_PARALLEL=4` 10× consecutivo verde
-- [ ] Serial cold start de un tool: <1s (vs 5-8s hoy)
-- [ ] `scripts/ci-local.sh --fast` verde
-- [ ] HLint limpio
-- [ ] CI de GitHub verde en ambos OS (Ubuntu + macOS)
-- [ ] `srvGhcSession` es el primary; `srvLegacySession` solo para QC/Regression/Determinism
-- [ ] Benchmarks antes/después documentados en el commit de cierre
+At the end of Phase 7:
+- [ ] `cabal test haskell-flows-mcp-e2e` green (≥233 checks)
+- [ ] `HASKELL_FLOWS_E2E_PARALLEL=4` 10× in a row green
+- [ ] Serial cold start of a tool: <1s (vs 5-8s today)
+- [ ] `scripts/ci-local.sh --fast` green
+- [ ] HLint clean
+- [ ] GitHub CI green on both OSes (Ubuntu + macOS)
+- [ ] `srvGhcSession` is the primary; `srvLegacySession` only for QC/Regression/Determinism
+- [ ] Before/after benchmarks documented in the closing commit
 
-## Estimación global
+## Global estimate
 
-| Fase | Tiempo | Deliverable |
+| Phase | Time | Deliverable |
 |---|---|---|
-| 0 — Spike | 1-2h | Branch spike funcionando |
-| 1 — Infra GhcSession | 3-4h | Commit 1 |
-| 2 — 6 tools simples | 4-5h | Commit 2 |
+| 0 — Spike | 1-2h | Working spike branch |
+| 1 — GhcSession infra | 3-4h | Commit 1 |
+| 2 — 6 simple tools | 4-5h | Commit 2 |
 | 3 — load/check/hole | 5-6h | Commit 3 |
 | 4 — eval | 5-8h | Commit 4 |
 | 5 — QC dual path | 4-5h | Commit 5 |
-| 6 — tools restantes | 3-4h | Commit 6 |
+| 6 — remaining tools | 3-4h | Commit 6 |
 | 7 — cleanup + parallel | 3-4h | Commit 7 |
 
-**Total**: ~30-40h = **5-7 sesiones** de 4-6h cada una. Factible en 1-2 meses part-time.
+**Total**: ~30-40h = **5-7 sessions** of 4-6h each. Feasible in 1-2 months part-time.
 
-Cada fase deja master verde y commiteable. Si algo sale mal en la Fase N+1, `git revert` a Fase N.
+Every phase leaves master green and committable. If something goes wrong in Phase N+1, `git revert` to Phase N.
 
-## Historia relevante (contexto de sesiones anteriores, solo leer si ayuda)
+## Relevant history (context from previous sessions, read only if it helps)
 
-El repo ya tuvo intentos parciales de paralelismo:
-- Intentamos hie-bios + subprocess ghci (documentado en `docs/TODO-parallel-e2e.md`, ahora obsoleto). Spike falló — hie-bios 0.14/0.15 tiene parse errors en nuestra combo GHC 9.12 + cabal 3.12. El `.md` queda como histórico; este plan lo reemplaza.
-- `withCabalSpawnLock` + init-timeout bumps: parches para paliar contención sin resolver. Se van en Fase 7.
-- `HASKELL_FLOWS_E2E_SKIP_SLOW=1`: flag actual para dev loop de 127s. Se mantiene útil incluso post-rewrite (algunos scenarios son inherentemente lentos, ej coverage).
-- 4 bugs reales arreglados en sesiones previas (A/D/G/H, ver git log de master). **Preservar ese comportamiento** en la nueva arquitectura es parte del criterio de Fase 2+.
+The repo already had partial parallelism attempts:
+- We tried hie-bios + a ghci subprocess (documented in `docs/TODO-parallel-e2e.md`, now obsolete). The spike failed — hie-bios 0.14/0.15 has parse errors on our GHC 9.12 + cabal 3.12 combo. The `.md` stays as history; this plan replaces it.
+- `withCabalSpawnLock` + init-timeout bumps: patches to palliate contention without resolving it. They go away in Phase 7.
+- `HASKELL_FLOWS_E2E_SKIP_SLOW=1`: the current flag for a 127s dev loop. It stays useful even post-rewrite (some scenarios are inherently slow, e.g. coverage).
+- 4 real bugs fixed in previous sessions (A/D/G/H, see master's git log). **Preserving that behavior** in the new architecture is part of the Phase 2+ criteria.
 
-## Pitfalls conocidos
+## Known pitfalls
 
-- **Package db**: GHC API necesita saber qué packages están disponibles. Llamar a `initUnits` después de setSessionDynFlags. Para nuestros scaffolds con QuickCheck, asegurar que `-package QuickCheck` está en los flags (o instalarlo al user env una vez).
-- **TemplateHaskell en macOS arm64**: `-fexternal-interpreter` es mandatorio. Agregar al default DynFlags.
-- **Log spam**: el default LogAction imprime a stderr. Siempre setear uno custom que capture en ref.
-- **HscEnv mutation**: `load` y `setTargets` mutan el HscEnv. Siempre leer de `gsEnvRef` al inicio de withGhcSession y escribir al final.
-- **Thread safety**: GHC API NO es thread-safe dentro de un HscEnv. Un `MVar ()` alrededor garantiza un-call-at-a-time por session. Múltiples sessions sí pueden correr en paralelo.
+- **Package db**: the GHC API needs to know which packages are available. Call `initUnits` after setSessionDynFlags. For our scaffolds with QuickCheck, make sure `-package QuickCheck` is in the flags (or install it into the user env once).
+- **TemplateHaskell on macOS arm64**: `-fexternal-interpreter` is mandatory. Add it to the default DynFlags.
+- **Log spam**: the default LogAction prints to stderr. Always set a custom one that captures into a ref.
+- **HscEnv mutation**: `load` and `setTargets` mutate the HscEnv. Always read from `gsEnvRef` at the start of withGhcSession and write at the end.
+- **Thread safety**: the GHC API is NOT thread-safe within one HscEnv. An `MVar ()` around it guarantees one-call-at-a-time per session. Multiple sessions can run in parallel.

@@ -1,69 +1,68 @@
-# F1 — Adaptador IdeSession + flag HASKELL_FLOWS_BACKEND (2026-10-02)
+# F1 — IdeSession adapter + HASKELL_FLOWS_BACKEND flag (2026-10-02)
 
-Estado: **DONE** — master verde, backend ghcide serviendo 3 tools por
-el protocolo MCP completo, backend default intacto.
+Status: **DONE** — master green, the ghcide backend serving 3 tools over
+the full MCP protocol, the default backend untouched.
 
-## Qué se construyó
+## What was built
 
-| Pieza | Archivo | Nota |
+| Piece | File | Note |
 |---|---|---|
-| Sesión ghcide embebida | `src/HaskellFlows/Ghc/IdeSession.hs` | boot via `defaultMain` forked + `Custom (IdeCommand …)` bloqueante; `GhcSessionDeps` para eval/type; `evalGhcEnv` runner; diagnósticos estructurados por severidad |
-| Generador de `hie.yaml` | ídem (`hieYamlFromCabal`, `ensureHieYaml`) | parse two-pass de stanzas lib/test-suite; se escribe en boot si falta (F0: sin él el cradle degrada a base-only) |
-| Router strangler | `src/HaskellFlows/Tool/IdeBacked.hs` | `routeIde` sirve `ghc_check_module` / `ghc_eval` / `ghc_type` cuando el flag está on; todo lo demás cae al handler legacy |
-| Flag de backend | `Mcp/Server.hs` | `srvBackend` + `srvIdeSession` (MVar singleton, mismo shape que `srvGhcSession`); `HASKELL_FLOWS_BACKEND=ghcide\|ghcapi` (default ghcapi) |
-| Tests | `test/Spec.hs` | 3 unit tests del generador (render lib+test, defaults de dirs, reject sin name) |
+| Embedded ghcide session | `src/HaskellFlows/Ghc/IdeSession.hs` | boot via a forked `defaultMain` + blocking `Custom (IdeCommand …)`; `GhcSessionDeps` for eval/type; `evalGhcEnv` runner; structured diagnostics by severity |
+| `hie.yaml` generator | same module (`hieYamlFromCabal`, `ensureHieYaml`) | two-pass parse of the lib/test-suite stanzas; written at boot when missing (F0: without it the cradle degrades to base-only) |
+| Strangler router | `src/HaskellFlows/Tool/IdeBacked.hs` | `routeIde` serves `ghc_check_module` / `ghc_eval` / `ghc_type` when the flag is on; everything else falls through to the legacy handler |
+| Backend flag | `Mcp/Server.hs` | `srvBackend` + `srvIdeSession` (singleton MVar, same shape as `srvGhcSession`); `HASKELL_FLOWS_BACKEND=ghcide\|ghcapi` (default ghcapi) |
+| Tests | `test/Spec.hs` | 3 unit tests of the generator (render lib+test, dir defaults, reject without name) |
 
-## Smoke protocolar (FIFO harness contra playground/hm-opencode)
+## Protocol smoke (FIFO harness against playground/hm-opencode)
 
-| Call | Resultado | Tiempo |
+| Call | Result | Time |
 |---|---|---|
-| `ghc_eval 1+2*3` (cold, incluye boot+hie.yaml+cradle) | `ok, output=7, backend=ghcide` | **3.1s** (legacy cold: 592s) |
+| `ghc_eval 1+2*3` (cold, includes boot+hie.yaml+cradle) | `ok, output=7, backend=ghcide` | **3.1s** (legacy cold: 592s) |
 | `ghc_type map (+1) [1,2,3]` | `ok, forall {b}. Num b => [b]` | 0.56s |
 | `ghc_check_module src/Hm/Parser.hs` | `ok, No type errors` | ~0.5s |
-| `ghc_check_module src/Hm/Broken.hs` (roto, efímero) | `failed, compile_error, 1 error(s) — ghcide backend` | ~0.5s |
-| `ghc_eval foldr (+) 0 [1..100]` (caliente) | `ok, 5050` | 0.54s |
-| Default backend (sin flag), mismo eval | `ok, 7`, sin campo backend | ✓ intacto |
+| `ghc_check_module src/Hm/Broken.hs` (broken, ephemeral) | `failed, compile_error, 1 error(s) — ghcide backend` | ~0.5s |
+| `ghc_eval foldr (+) 0 [1..100]` (warm) | `ok, 5050` | 0.54s |
+| Default backend (no flag), same eval | `ok, 7`, no backend field | ✓ untouched |
 
-Suite completa: **PASS** (700+ tests, default backend).
+Full suite: **PASS** (700+ tests, default backend).
 
-## Hallazgos nuevos (para auditoría y F2+)
+## New findings (for the audit and F2+)
 
-1. **F28 — ghcide secuestra stdout**: `defaultMain` (incluso con
-   `Custom`) redirige el stdout del proceso a stderr (reserva fd 1
-   para el LSP que cree poseer). El transport stdio del MCP muere en
-   silencio: toda respuesta post-boot cae en stderr y el cliente ve
-   timeouts. **Fix aplicado**: `dup stdOutput` antes del fork +
-   `dupTo` restore tras el handoff del IdeState. Si ghcide volviera a
-   tocar fd 1 en runtime (no observado), el fix sería darles
-   `argsHandleIn/argsHandleOut` apuntando a /dev/null — queda
-   documentado como plan B.
-2. **F29 — el generador de hie.yaml es crítico y frágil**: un yaml con
-   paths/componentes malformados degrada a "could not resolve GHC
-   session" SIN diagnóstico del porqué (el error real aparece solo en
-   stderr del server). El handler debería distinguir
-   cradle-resolution-failure de other-failures y devolver el texto del
-   cradle en el envelope. (F3: agregar al check de sugerencias.)
-3. El handler `ghc_check_module` ghcide responde `ok / No type errors`
-   también para archivos inexistentes (TypeCheck de un no-file no
-   produce diagnósticos). Legacy valida existencia — paridad pendiente
-   (F2).
+1. **F28 — ghcide hijacks stdout**: `defaultMain` (even with `Custom`)
+   redirects the process stdout to stderr (it reserves fd 1 for the LSP
+   it believes it owns). The MCP's stdio transport dies silently: every
+   post-boot response lands on stderr and the client sees timeouts.
+   **Fix applied**: `dup stdOutput` before the fork + a `dupTo` restore
+   after the IdeState handoff. If ghcide ever touched fd 1 again at
+   runtime (not observed), the fix would be to give it
+   `argsHandleIn/argsHandleOut` pointing at /dev/null — documented as
+   plan B.
+2. **F29 — the hie.yaml generator is critical and fragile**: a yaml with
+   malformed paths/components degrades to "could not resolve GHC
+   session" WITHOUT a diagnostic saying why (the real error only shows on
+   the server's stderr). The handler should tell cradle-resolution
+   failures apart from other failures and return the cradle text in the
+   envelope. (F3: add it to the suggestion check.)
+3. The ghcide `ghc_check_module` handler answers `ok / No type errors`
+   for nonexistent files too (TypeCheck of a non-file produces no
+   diagnostics). Legacy validates existence — parity pending (F2).
 
-## Deuda explícita heredada a F2+
+## Explicit debt handed to F2+
 
-- Transport concurrente (F13/F15 sigue vivo — no era scope de F1).
-- `ghc_eval` ghcide: sin sanitize, sin capture de stdout del expr, sin
-  fallback IO. Anchor siempre src/ (lib component). El diferencial
-  test-component (QuickCheck visible) llega con F3 (property pipeline).
-- `routeIde` no cubre `ghc_load` — el resto de las tools siguen
-  tocando ApiSession bajo el flag (documento: NO mezclar
-  `ghc_load`+`ghc_eval` en una misma sesión con flag on, hasta F2).
+- Concurrent transport (F13/F15 is still alive — it was not F1's scope).
+- ghcide `ghc_eval`: no sanitize, no expr stdout capture, no IO fallback.
+  Anchor always src/ (lib component). The test-component differential
+  (QuickCheck visible) arrives with F3 (property pipeline).
+- `routeIde` does not cover `ghc_load` — the rest of the tools still hit
+  ApiSession under the flag (document: do NOT mix `ghc_load`+`ghc_eval`
+  in the same session with the flag on, until F2).
 
-## Cómo reproducir el smoke
+## How to reproduce the smoke
 
 ```bash
 cabal install exe:haskell-flows-mcp --installdir=$HOME/.local/bin \
   --install-method=copy --overwrite-policy=always
-HASKELL_FLOWS_BACKEND=ghcide HASKELL_PROJECT_DIR=<proyecto> \
+HASKELL_FLOWS_BACKEND=ghcide HASKELL_PROJECT_DIR=<project> \
   ~/.local/bin/haskell-flows-mcp
 # → initialize; tools/call ghc_eval {"expression":"1 + 2 * 3"}
 #   → {"status":"ok","result":{"output":"7","backend":"ghcide"}}

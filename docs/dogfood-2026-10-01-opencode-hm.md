@@ -1,160 +1,169 @@
-# Dogfood: Hindley-Milner 100% via MCP — sesión opencode (2026-10-01)
+# Dogfood: Hindley-Milner 100% via MCP — opencode session (2026-10-01)
 
-Agente: GLM-5.3 vía opencode, guiado exclusivamente por el protocolo MCP
-(harness stdio propio: FIFO + daemon detached; cero uso de Write/Read del host
-sobre el proyecto, salvo donde se indica «protocol break forzado»).
+Agent: GLM-5.3 via opencode, guided exclusively by the MCP protocol (own
+stdio harness: FIFO + detached daemon; zero use of the host's Write/Read
+over the project, except where "forced protocol break" is noted).
 
-Proyecto: `playground/hm-opencode` — lexer, parser recursive-descent,
-Algorithm W con let-polymorphism, pretty-printer, evaluator. 8 módulos,
-~330 líneas generadas. Resultado final: `ghc_gate` verde
-(300× roundtrip + 2 propiedades, `cabal test` pass).
+Project: `playground/hm-opencode` — lexer, recursive-descent parser,
+Algorithm W with let-polymorphism, pretty-printer, evaluator. 8 modules,
+~330 generated lines. Final result: `ghc_gate` green
+(300× roundtrip + 2 properties, `cabal test` pass).
 
-## Resumen ejecutivo
+## Executive summary
 
-El bucle *puede* completarse, pero el pipeline estrella (suggest →
-quickcheck → property-store auto-persist) **nunca funcionó end-to-end**.
-Las properties que sí corrieron (y encontraron bugs reales: counterexample
-`EVar ""`) lo hicieron por `cabal test` vía `ghc_gate`, es decir, por el
-camino que cualquier agente sin MCP ya tiene. El valor neto del MCP en esta
-sesión quedó en: scaffold + stubs + compile-verify de promotes + gates
-agregados + sobre todo **en la honestidad del envelope cuando funciona**.
+The loop *can* be completed, but the flagship pipeline (suggest →
+quickcheck → property-store auto-persist) **never worked end-to-end**.
+The properties that did run (and found real bugs: counterexample
+`EVar ""`) did so through `cabal test` via `ghc_gate`, that is, through
+the path any agent without the MCP already has. The MCP's net value in
+this session came down to: scaffold + stubs + compile-verify of promotes +
+aggregate gates + above all **the envelope's honesty when it works**.
 
-## Métricas
+## Metrics
 
-| Métrica | Valor |
+| Metric | Value |
 |---|---|
-| Llamadas MCP (harness, 3 daemons) | ~50 (47 contadas por el server + restarts) |
-| Tools usadas / 36 | **14 (39%)** |
-| Tool más usada | `ghc_scratch` (16) |
-| Protocol breaks forzados por diseño | **5** (imports a mano ×3, instances Arbitrary a mano, Spec.hs a mano) |
-| Bugs del MCP encontrados | 24 numerados (F1–F27, ver abajo) |
-| Properties persistidas por el MCP | **0** (las 300 passes fueron vía cabal test) |
-| Wall time sesión | ~42 min (incl. 10 min cold-start y 12 min perdidos en batches zombies) |
+| MCP calls (harness, 3 daemons) | ~50 (47 counted by the server + restarts) |
+| Tools used / 36 | **14 (39%)** |
+| Most used tool | `ghc_scratch` (16) |
+| Protocol breaks forced by design | **5** (manual imports ×3, manual Arbitrary instances, manual Spec.hs) |
+| MCP bugs found | 24 numbered (F1–F27, see below) |
+| Properties persisted by the MCP | **0** (the 300 passes went through cabal test) |
+| Session wall time | ~42 min (incl. 10 min cold-start and 12 min lost to zombie batches) |
 
-## Flujo seguido (el prescripto por initialize.instructions)
+## Flow followed (the one prescribed by initialize.instructions)
 
 1. `ghc_workflow(status)` → `ghc_toolchain(status)` → `ghc_workflow(help)`
 2. `ghc_project(create)` → `ghc_batch` chain: deps → modules → load
-3. Authoría: `ghc_scratch(write)` → `check` → `promote` por módulo
+3. Authorship: `ghc_scratch(write)` → `check` → `promote` per module
 4. `ghc_check_project` / `ghc_check_module` gates
-5. `ghc_suggest` → `ghc_arbitrary` → `ghc_quickcheck` (pipeline roto, ver F22–F26)
-6. Rescate: properties reales en `test/Spec.hs` + `ghc_gate`
+5. `ghc_suggest` → `ghc_arbitrary` → `ghc_quickcheck` (broken pipeline, see F22–F26)
+6. Rescue: real properties in `test/Spec.hs` + `ghc_gate`
 7. `ghc_workflow(post-mortem)`
 
-## Hallazgos
+## Findings
 
-### Críticos (bloquean o matan la confianza)
+### Critical (block or kill confidence)
 
-- **F13/F15 — Transport zombie**: una línea JSON-RPC >~4–8KB mata el thread
-  lector del transport. El daemon queda vivo (fifo abierta, writes
-  aceptados) pero nunca procesa nada: sin error, sin log, sin exit. Todo
-  request posterior se pierde en silencio. Reprodujo 2 veces; threshold
-  exacto pendiente (autopsia: `Mcp/Transport.hs`).
-- **F14 — Cold-start de 10 minutos**: primer tool-call tras boot con
-  proyecto cabal real = 592s (compila deps del proyecto vía subprocess
-  cabal, daemon a 0% CPU mientras). Sin señal de progreso: un agente
-  concluye «MCP muerto» (nos pasó). Warm: 14ms.
-- **F23 — Sugerencia ill-typed con confianza HIGH**: el motor roundtrip
-  generó `prettyExpr (parseExpr x) == Right x` (al revés; ni tipa).
-  El flujo prescripto es copiar-la-tal-cual a quickcheck → falla.
-- **F24 — Wiring auto-infligido**: el contexto de compile de
-  `ghc_quickcheck` no resuelve los módulos que el propio `ghc_modules(add)`
-  registró (`Hm.Lexer/Hm.Syntax not in other-modules`,
+- **F13/F15 — Zombie transport**: a JSON-RPC line >~4–8KB kills the
+  transport's reader thread. The daemon stays alive (fifo open, writes
+  accepted) but never processes anything: no error, no log, no exit.
+  Every later request is lost in silence. Reproduced twice; the exact
+  threshold is pending (autopsy: `Mcp/Transport.hs`).
+- **F14 — 10-minute cold-start**: the first tool call after boot with a
+  real cabal project = 592s (it compiles the project's deps via a cabal
+  subprocess, daemon at 0% CPU meanwhile). With no progress signal: an
+  agent concludes "MCP is dead" (it happened to us). Warm: 14ms.
+- **F23 — Ill-typed suggestion with HIGH confidence**: the roundtrip
+  engine generated `prettyExpr (parseExpr x) == Right x` (backwards; it
+  does not even typecheck). The prescribed flow is to copy it as-is into
+  quickcheck → it fails.
+- **F24 — Self-inflicted wiring**: `ghc_quickcheck`'s compile context
+  does not resolve the modules that `ghc_modules(add)` itself registered
+  (`Hm.Lexer/Hm.Syntax not in other-modules`,
   `Could not find module HmOpencode`).
-- **F25 — Contexto single-module**: properties cross-module (Arbitrary en
-  Spec, parseExpr en Parser, prettyExpr en Pretty) no compilan bajo ningún
-  `module=` posible. El caso de uso canónico del README (evaluador de 5
-  módulos) sería igual de imposible.
-- **F26 — Claim arquitectural falso**: «no subprocess GHCi», pero existe
-  `.haskell-flows/shim/ghc-shim.sh` que intercepta `ghc --interactive`
-  (captura argv y exit 0). El modelo es mixto shim+subprocess, no
-  in-process puro (ver `docs/GHC-API-rewrite-plan.md`).
-- **F20 — Promote fantasma**: `scratch(promote)` de una entry **inexistente**
-  devuelve `ok` sin hacer nada (nos pasó con hm-lexer/pretty/eval tras
-  batches fail-fast). Mentira piadosa del envelope.
+- **F25 — Single-module context**: cross-module properties (Arbitrary in
+  Spec, parseExpr in Parser, prettyExpr in Pretty) do not compile under
+  any possible `module=`. The README's canonical use case (a 5-module
+  evaluator) would be just as impossible.
+- **F26 — False architectural claim**: "no GHCi subprocess", yet
+  `.haskell-flows/shim/ghc-shim.sh` exists and intercepts
+  `ghc --interactive` (captures argv and exits 0). The model is a
+  shim+subprocess mix, not pure in-process (see
+  `docs/GHC-API-rewrite-plan.md`).
+- **F20 — Phantom promote**: `scratch(promote)` of a **nonexistent**
+  entry returns `ok` doing nothing (it happened to us with
+  hm-lexer/pretty/eval after fail-fast batches). A white lie of the
+  envelope.
 
-### Mayores (erosionan el bucle)
+### Major (erode the loop)
 
-- **F16 — Deadlock de imports (el hallazgo central de UX)**:
-  `add_import` solo inyecta al contexto GHCi y su remediation textual es
-  «paste the import line at the top of your .hs file» — violando su propio
-  invariant «never edit .hs by hand». Combinado con F9 (promote no splicea
-  los `imports` de la entry) ⇒ **no existe camino bendito para crear un
-  módulo que necesite imports nuevos**. Forzó 3 de los 5 protocol breaks.
-- **F9 — Asimetría check→promote**: `scratch(check)` aplica los imports de
-  la entry; `promote` los descarta → check verde, promote rojo.
-- **F22 — Sibling-aware asimétrico**: el roundtrip dispara desde el parser
-  (`suggest(parseExpr)`) pero el printer (`suggest(prettyExpr)`) recibe 0
-  sugerencias con hint genérico.
-- **F10 — hoogle como gate duro**: `add_import` exige hoogle indexado
-  incluso para imports totalmente cualificados (y sin él: status failed en
-  el handshake inicial de una máquina fresh).
-- **F5 — `project(create)` desparrama el proyecto** en el project-dir
-  raíz (sin subdir): 2 proyectos en el mismo dir colisionan.
-- **F8 — batch fail-fast sin detalle**: 1 fallo skippea N acciones
-  dependientes sin summary visible del corte.
+- **F16 — Import deadlock (the central UX finding)**:
+  `add_import` only injects into the GHCi context and its textual
+  remediation is "paste the import line at the top of your .hs file" —
+  violating its own invariant "never edit .hs by hand". Combined with F9
+  (promote does not splice the entry's `imports`) ⇒ **there is no blessed
+  path to create a module that needs new imports**. It forced 3 of the 5
+  protocol breaks.
+- **F9 — check→promote asymmetry**: `scratch(check)` applies the entry's
+  imports; `promote` discards them → check green, promote red.
+- **F22 — Asymmetric sibling-awareness**: the roundtrip fires from the
+  parser (`suggest(parseExpr)`) but the printer (`suggest(prettyExpr)`)
+  receives 0 suggestions with a generic hint.
+- **F10 — hoogle as a hard gate**: `add_import` demands an indexed
+  hoogle even for fully qualified imports (and without it: status failed
+  in the initial handshake of a fresh machine).
+- **F5 — `project(create)` scatters the project** in the root
+  project-dir (no subdir): 2 projects in the same dir collide.
+- **F8 — fail-fast batch without detail**: 1 failure skips N dependent
+  actions with no visible summary of the cut.
 
-### Menores / UX
+### Minor / UX
 
-- **F1**: `toolchain(status)` = failed por hlint faltante (fresh machine,
-  primera impresión = muro). `partial` existe pero no se usa aquí.
-- **F2**: staleness warning autocontradictorio (newerBy negativo, «restart
-  to pick up» cuando el binario referido es más viejo; valor congelado).
-- **F3**: `workflow(help)`: steps genéricos contradictorios con la fase
-  (pre-scaffold sugiere ghc_load).
-- **F7+**: rollback atómico de promote funciona (verificado 2 veces).
-- **F17**: vocabulario de compile inconsistente: `ok` /
+- **F1**: `toolchain(status)` = failed because hlint is missing (a fresh
+  machine, first impression = a wall). `partial` exists but is not used
+  here.
+- **F2**: self-contradictory staleness warning (negative newerBy,
+  "restart to pick up" when the referenced binary is older; a frozen
+  value).
+- **F3**: `workflow(help)`: generic steps contradicting the phase
+  (pre-scaffold suggests ghc_load).
+- **F7+**: atomic rollback of promote works (verified twice).
+- **F17**: inconsistent compile vocabulary: `ok` /
   `ok-with-pre-existing-errors` / `None`.
-- **F18**: nextStep de failure-path con texto de success («gate is green,
-  run ghc_gate») sobre check_project rojo.
-- **F19**: warnings = módulo «failed» (3 warnings de Eval → failed): higiene
-  mezclada con corrección; «4 failed» cuando había 2 errores reales.
-- **F21**: template de `ghc_arbitrary` no cascada a tipos anidados
-  (olvida `Arbitrary Literal`) y es paste-based.
-- **F27**: `post-mortem.error_streak = 0` tras múltiples failures del
-  session; `passed_properties = 0` pese a 300 passes (el accounting solo
-  ve sus propias tools).
+- **F18**: failure-path nextStep carrying success text ("gate is green,
+  run ghc_gate") over a red check_project.
+- **F19**: warnings = module "failed" (3 Eval warnings → failed): hygiene
+  mixed with correctness; "4 failed" when there were 2 real errors.
+- **F21**: `ghc_arbitrary`'s template does not cascade to nested types
+  (it forgets `Arbitrary Literal`) and is paste-based.
+- **F27**: `post-mortem.error_streak = 0` after multiple session failures;
+  `passed_properties = 0` despite 300 passes (the accounting only sees its
+  own tools).
 
-## Protocol breaks forzados (todos documentados por F16/F21/F24)
+## Forced protocol breaks (all documented by F16/F21/F24)
 
-1. Imports de 6 módulos escritos a mano (el tool lo prescribe).
-2. `Arbitrary` instances pegadas a mano (template paste-based).
-3. `test/Spec.hs` reescrito a mano para el rescate vía gate.
-4. Fix de `genIdent` dangling (error genuino del agente; el gate lo atrapó).
+1. Imports of 6 modules written by hand (the tool prescribes it).
+2. `Arbitrary` instances pasted by hand (paste-based template).
+3. `test/Spec.hs` rewritten by hand for the gate rescue.
+4. Fix of a dangling `genIdent` (a genuine agent error; the gate caught
+   it).
 
-## Lo que funcionó bien (para no perderlo)
+## What worked well (so it is not lost)
 
-- Envelope uniforme: `status`/`error.kind`/`remediation` — cuando hay error,
-  el remediation es accionable (F6+ nos corrigió `target_module` al vuelo).
-- `ghc_scratch(check)`: type-check de hipótesis sin tocar disco: rápido y
-  claro. El concepto scratch→promote es bueno; la implementación de imports
-  lo mata.
-- `ghc_gate`: steps per-gate con command/exit/duration/stderr inline. La UX
-  de gate más clara de todo el toolkit.
-- Diagnósticos GHC estructurados (código, línea, columna, suggested fix)
-  en check_module/promote.
-- `ghc_arbitrary` template sized/frequency correcto (salvo cascada F21).
+- Uniform envelope: `status`/`error.kind`/`remediation` — when there is an
+  error, the remediation is actionable (F6+ corrected `target_module` on
+  the fly).
+- `ghc_scratch(check)`: type-check of a hypothesis without touching the
+  disk: fast and clear. The scratch→promote concept is good; the imports
+  implementation kills it.
+- `ghc_gate`: per-gate steps with command/exit/duration/stderr inline. The
+  clearest gate UX of the whole toolkit.
+- Structured GHC diagnostics (code, line, column, suggested fix) in
+  check_module/promote.
+- `ghc_arbitrary`'s template with correct sized/frequency (except the
+  F21 cascade).
 
-## Inputs para la autopsia (Etapa 3)
+## Inputs for the autopsy (Stage 3)
 
-1. `Mcp/Transport.hs`: reader line-buffer — confirmar límite y excepción
-   silenciosa (F13/F15).
-2. `Tool/QuickCheck*` + shim: contexto de compile, por qué falla el
-   componente test (F24/F26).
-3. `Tool/Suggest*` engines: generación del roundtrip invertido (F23),
-   asimetría sibling (F22), regex sobre strings de tipo (known).
-4. `Tool/Scratch.hs` + `Tool/Refactor.hs`: promote de entries inexistentes
-   (F20), imports descartados (F9).
-5. `Mcp/NextStep.hs`: routing failure-path (F18).
-6. `Tool/AddImport.hs`: por qué hoogle es gate duro (F10).
+1. `Mcp/Transport.hs`: reader line-buffer — confirm the limit and the
+   silent exception (F13/F15).
+2. `Tool/QuickCheck*` + shim: compile context, why the test component
+   fails (F24/F26).
+3. `Tool/Suggest*` engines: generation of the inverted roundtrip (F23),
+   sibling asymmetry (F22), regex over type strings (known).
+4. `Tool/Scratch.hs` + `Tool/Refactor.hs`: promote of nonexistent entries
+   (F20), discarded imports (F9).
+5. `Mcp/NextStep.hs`: failure-path routing (F18).
+6. `Tool/AddImport.hs`: why hoogle is a hard gate (F10).
 
-## Conclusión de E2
+## E2 conclusion
 
-Un LLM con este MCP construye Haskell más lento que sin él (por protocol
-breaks y zombies), salvo en dos momentos: el **scaffold+stubs+registry**
-y el **gate agregado con salida estructurada**. La promesa diferencial
-(property-first loop con auto-persist) es hoy infumable en proyectos
-multi-módulo reales. La superficie usada real (14 tools) y el patrón de
-dependencias entre hallazgos (todo confluye en: authoría de archivos,
-contexto de compile, y transport) son la base de la propuesta de
-condensación de la Etapa 4.
+An LLM with this MCP builds Haskell more slowly than without it (because
+of protocol breaks and zombies), except at two moments: the
+**scaffold+stubs+registry** and the **aggregate gate with structured
+output**. The differential promise (property-first loop with auto-persist)
+is today unusable on real multi-module projects. The real used surface
+(14 tools) and the dependency pattern between findings (everything
+converges on: file authorship, compile context, and transport) are the
+basis of the Stage 4 condensation proposal.
