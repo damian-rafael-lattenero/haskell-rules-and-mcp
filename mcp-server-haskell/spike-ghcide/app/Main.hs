@@ -15,6 +15,7 @@ module Main (main) where
 
 import Control.Concurrent.STM (atomically)
 import Control.Exception (SomeException, try)
+import Control.Monad (join)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef
 import Data.List (isInfixOf)
@@ -85,15 +86,13 @@ evalIOIn eq importMod expr =
     runIt = do
       r <- try go :: IO (Either SomeException String)
       pure (either (Left . ("EXC: " ++) . show) Right r)
-    go = do
-      act <- evalGhcEnv (hscEnv eq) $ do
-        setContext
-          [ IIDecl (simpleImportDecl (mkModuleName importMod))
-          , IIDecl (simpleImportDecl (mkModuleName "Prelude"))
-          ]
-        hv <- compileExpr expr
-        pure (unsafeCoerce hv :: IO String)
-      act
+    go = join $ evalGhcEnv (hscEnv eq) $ do
+      setContext
+        [ IIDecl (simpleImportDecl (mkModuleName importMod))
+        , IIDecl (simpleImportDecl (mkModuleName "Prelude"))
+        ]
+      hv <- compileExpr expr
+      pure (unsafeCoerce hv :: IO String)
 
 -- | Error-severity messages for a given file.
 errsIn :: [FileDiagnostic] -> NormalizedFilePath -> [String]
